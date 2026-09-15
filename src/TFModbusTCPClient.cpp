@@ -27,7 +27,7 @@
 
 #include "TFNetwork.h"
 
-#define debugfln(fmt, ...) tf_network_debugfln("TFModbusTCPClient[%p]::" fmt, static_cast<void *>(this) __VA_OPT__(,) __VA_ARGS__)
+static const char *class_name = "TFModbusTCPClient";
 
 const char *get_tf_modbus_tcp_client_transaction_result_name(TFModbusTCPClientTransactionResult result)
 {
@@ -429,8 +429,8 @@ bool TFModbusTCPClient::recv_hook()
         }
 
         if (pending_response.header.frame_length < TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH) {
-            debugfln("recv_hook() frame too short (pending_response.header.frame_length=%u frame_in_header_length=%u",
-                     pending_response.header.frame_length, TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH);
+            tf_network_debugfln("() frame too short (pending_response.header.frame_length=%u frame_in_header_length=%u",
+                                pending_response.header.frame_length, TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH);
 
             snprintf(error_message, sizeof(error_message), "Actual frame length is %u, absolute minimum is %u", pending_response.header.frame_length, TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH);
             finish_pending_transaction(pending_response.header.transaction_id, TFModbusTCPClientTransactionResult::ResponseFrameShorterThanMinimum, error_message);
@@ -439,8 +439,8 @@ bool TFModbusTCPClient::recv_hook()
         }
 
         if (pending_response.header.frame_length > TF_MODBUS_TCP_MAX_RESPONSE_FRAME_LENGTH) {
-            debugfln("recv_hook() frame too long (pending_response.header.frame_length=%u max_response_frame_length=%u)",
-                     pending_response.header.frame_length, TF_MODBUS_TCP_MAX_RESPONSE_FRAME_LENGTH);
+            tf_network_debugfln("() frame too long (pending_response.header.frame_length=%u max_response_frame_length=%u)",
+                                pending_response.header.frame_length, TF_MODBUS_TCP_MAX_RESPONSE_FRAME_LENGTH);
 
             snprintf(error_message, sizeof(error_message), "Actual frame length is %u, protocol maximum is %u", pending_response.header.frame_length, TF_MODBUS_TCP_MAX_RESPONSE_FRAME_LENGTH);
             finish_pending_transaction(pending_response.header.transaction_id, TFModbusTCPClientTransactionResult::ResponseFrameLongerThanMaximum, error_message);
@@ -486,15 +486,15 @@ bool TFModbusTCPClient::recv_hook()
             return false;
         }
 
-        debugfln("recv_hook() appending trailing data to payload (pending_response.header.frame_length=%u+%zd)",
-                 pending_response.header.frame_length, result);
+        tf_network_debugfln("() appending trailing data to payload (pending_response.header.frame_length=%u+%zd)",
+                            pending_response.header.frame_length, result);
 
         pending_response.header.frame_length += result;
     }
 
     if (pending_response.header.frame_length < TF_MODBUS_TCP_MIN_RESPONSE_FRAME_LENGTH) {
-        debugfln("recv_hook() frame too short (pending_response.header.frame_length=%u min_response_frame_length=%u",
-                 pending_response.header.frame_length, TF_MODBUS_TCP_MIN_RESPONSE_FRAME_LENGTH);
+        tf_network_debugfln("() frame too short (pending_response.header.frame_length=%u min_response_frame_length=%u",
+                            pending_response.header.frame_length, TF_MODBUS_TCP_MIN_RESPONSE_FRAME_LENGTH);
 
         snprintf(error_message, sizeof(error_message), "Actual frame length is %u, protocol minimum is %u", pending_response.header.frame_length, TF_MODBUS_TCP_MIN_RESPONSE_FRAME_LENGTH);
         finish_pending_transaction(pending_response.header.transaction_id, TFModbusTCPClientTransactionResult::ResponseFrameShorterThanMinimum, error_message);
@@ -503,23 +503,23 @@ bool TFModbusTCPClient::recv_hook()
     }
 
     if (pending_transaction == nullptr) {
-        debugfln("recv_hook() no pending transaction for response");
+        tf_network_debugfln("() no pending transaction for response");
 
         reset_pending_response();
         return true;
     }
 
     if (pending_transaction_id != pending_response.header.transaction_id) {
-        debugfln("recv_hook() transaction ID mismatch (pending_response.header.transaction_id=%u pending_transaction_id=%u)",
-                 pending_transaction_id, pending_response.header.transaction_id);
+        tf_network_debugfln("() transaction ID mismatch (pending_response.header.transaction_id=%u pending_transaction_id=%u)",
+                            pending_transaction_id, pending_response.header.transaction_id);
 
         reset_pending_response();
         return true;
     }
 
     if (pending_transaction->unit_id != pending_response.header.unit_id) {
-        debugfln("recv_hook() unit ID mismatch (pending_response.header.unit_id=%u pending_transaction->unit_id=%u)",
-                 pending_response.header.unit_id, pending_transaction->unit_id);
+        tf_network_debugfln("() unit ID mismatch (pending_response.header.unit_id=%u pending_transaction->unit_id=%u)",
+                            pending_response.header.unit_id, pending_transaction->unit_id);
 
         snprintf(error_message, sizeof(error_message), "Actual unit ID is %u, expected is %u", pending_response.header.unit_id, pending_transaction->unit_id);
         reset_pending_response();
@@ -528,8 +528,8 @@ bool TFModbusTCPClient::recv_hook()
     }
 
     if (pending_transaction->function_code != static_cast<TFModbusTCPFunctionCode>(pending_response.payload.function_code & 0x7F)) {
-        debugfln("recv_hook() function code mismatch (pending_response.payload.function_code=0x%02x pending_transaction->function_code=0x%02x)",
-                 pending_response.payload.function_code, static_cast<uint8_t>(pending_transaction->function_code));
+        tf_network_debugfln("() function code mismatch (pending_response.payload.function_code=0x%02x pending_transaction->function_code=0x%02x)",
+                            pending_response.payload.function_code, static_cast<uint8_t>(pending_transaction->function_code));
 
         snprintf(error_message, sizeof(error_message), "Actual function code is 0x%02x, expected is 0x%02x or 0x%02x",
                  pending_response.payload.function_code, static_cast<uint8_t>(pending_transaction->function_code), static_cast<uint8_t>(pending_transaction->function_code) | 0x80);
@@ -539,7 +539,7 @@ bool TFModbusTCPClient::recv_hook()
     }
 
     if ((pending_response.payload.function_code & 0x80) != 0) {
-        debugfln("recv_hook() error response (pending_response.payload.exception_code=0x%02x)", pending_response.payload.exception_code);
+        tf_network_debugfln("() error response (pending_response.payload.exception_code=0x%02x)", pending_response.payload.exception_code);
 
         reset_pending_response();
         finish_pending_transaction(static_cast<TFModbusTCPClientTransactionResult>(pending_response.payload.exception_code), nullptr);
@@ -627,8 +627,8 @@ bool TFModbusTCPClient::recv_hook()
     }
 
     if (pending_response_payload_used < expected_payload_length) {
-        debugfln("recv_hook() payload too short (pending_response_payload_used=%zu expected_payload_length=%zu)",
-                 pending_response_payload_used, expected_payload_length);
+        tf_network_debugfln("() payload too short (pending_response_payload_used=%zu expected_payload_length=%zu)",
+                            pending_response_payload_used, expected_payload_length);
 
         snprintf(error_message, sizeof(error_message), "Actual length is %zu, expected is %zu", pending_response_payload_used, expected_payload_length);
         reset_pending_response();
@@ -638,14 +638,14 @@ bool TFModbusTCPClient::recv_hook()
 
     if (pending_response_payload_used > expected_payload_length) {
         // Intentionally accept too long responses
-        debugfln("recv_hook() accepting excess payload length (excess_payload_length=%zu)",
-                 pending_response_payload_used - expected_payload_length);
+        tf_network_debugfln("() accepting excess payload length (excess_payload_length=%zu)",
+                            pending_response_payload_used - expected_payload_length);
     }
 
     if (expected_byte_count > 0) {
         if (pending_response.payload.byte_count != expected_byte_count) {
-            debugfln("recv_hook() byte count mismatch (pending_response.payload.byte_count=%u expected_byte_count=%u)",
-                     pending_response.payload.byte_count, expected_byte_count);
+            tf_network_debugfln("() byte count mismatch (pending_response.payload.byte_count=%u expected_byte_count=%u)",
+                                pending_response.payload.byte_count, expected_byte_count);
 
             snprintf(error_message, sizeof(error_message), "Actual byte count is %u, expected is %u", pending_response.payload.byte_count, expected_byte_count);
             reset_pending_response();
@@ -678,8 +678,8 @@ bool TFModbusTCPClient::recv_hook()
         uint16_t actual_start_address = ntohs(pending_response.payload.start_address);
 
         if (actual_start_address != pending_transaction->start_address) {
-            debugfln("recv_hook() start address mismatch (pending_response.payload.start_address=%u pending_transaction->start_address=%u)",
-                     actual_start_address, pending_transaction->start_address);
+            tf_network_debugfln("() start address mismatch (pending_response.payload.start_address=%u pending_transaction->start_address=%u)",
+                                actual_start_address, pending_transaction->start_address);
 
             snprintf(error_message, sizeof(error_message), "Actual start address is %u, expected is %u", actual_start_address, pending_transaction->start_address);
             reset_pending_response();
@@ -692,8 +692,8 @@ bool TFModbusTCPClient::recv_hook()
         uint16_t actual_data_value = ntohs(pending_response.payload.data_value);
 
         if (actual_data_value != expected_data_value) {
-            debugfln("recv_hook() data value mismatch (pending_response.payload.data_value=%u expected_data_value=%u)",
-                     actual_data_value, expected_data_value);
+            tf_network_debugfln("() data value mismatch (pending_response.payload.data_value=%u expected_data_value=%u)",
+                                actual_data_value, expected_data_value);
 
             snprintf(error_message, sizeof(error_message), "Actual data value is %u, expected is %u", actual_data_value, expected_data_value);
             reset_pending_response();
@@ -706,8 +706,8 @@ bool TFModbusTCPClient::recv_hook()
         uint16_t actual_data_count = ntohs(pending_response.payload.data_count);
 
         if (actual_data_count != pending_transaction->data_count) {
-            debugfln("recv_hook() data count mismatch (pending_response.payload.data_count=%u pending_transaction->data_count=%u)",
-                     actual_data_count, pending_transaction->data_count);
+            tf_network_debugfln("() data count mismatch (pending_response.payload.data_count=%u pending_transaction->data_count=%u)",
+                                actual_data_count, pending_transaction->data_count);
 
             snprintf(error_message, sizeof(error_message), "Actual data count is %u, expected is %u", actual_data_count, pending_transaction->data_count);
             reset_pending_response();
@@ -720,8 +720,8 @@ bool TFModbusTCPClient::recv_hook()
         uint16_t actual_and_mask = ntohs(pending_response.payload.and_mask);
 
         if (actual_and_mask != expected_and_mask) {
-            debugfln("recv_hook() AND mask mismatch (pending_response.payload.and_mask=%u expected_and_mask=%u)",
-                     actual_and_mask, expected_and_mask);
+            tf_network_debugfln("() AND mask mismatch (pending_response.payload.and_mask=%u expected_and_mask=%u)",
+                                actual_and_mask, expected_and_mask);
 
             snprintf(error_message, sizeof(error_message), "Actual AND mask is %u, expected is %u", actual_and_mask, expected_and_mask);
             reset_pending_response();
@@ -733,8 +733,8 @@ bool TFModbusTCPClient::recv_hook()
         uint16_t actual_or_mask  = ntohs(pending_response.payload.or_mask);
 
         if (actual_or_mask != expected_or_mask) {
-            debugfln("recv_hook() OR mask mismatch (pending_response.payload.or_mask=%u expected_or_mask=%u)",
-                     actual_or_mask, expected_or_mask);
+            tf_network_debugfln("() OR mask mismatch (pending_response.payload.or_mask=%u expected_or_mask=%u)",
+                                actual_or_mask, expected_or_mask);
 
             snprintf(error_message, sizeof(error_message), "Actual OR mask is %u, expected is %u", actual_or_mask, expected_or_mask);
             reset_pending_response();
@@ -794,12 +794,12 @@ void TFModbusTCPClient::finish_pending_transaction(uint16_t transaction_id, TFMo
 void TFModbusTCPClient::finish_pending_transaction(TFModbusTCPClientTransactionResult result, const char *error_message)
 {
     if (pending_transaction != nullptr) {
-        debugfln("finish_pending_transaction(result=%s, error_message=%s) finish after %zu ticks, %zu recvs, %zu ms",
-                 get_tf_modbus_tcp_client_transaction_result_name(result),
-                 TFNetwork::printf_safe(error_message),
-                 pending_transaction_ticks,
-                 pending_transaction_recvs,
-                 (now_us() - pending_transaction_since).to<millis_t>().as<size_t>());
+        tf_network_debugfln("(result=%s, error_message=%s) finish after %zu ticks, %zu recvs, %zu ms",
+                            get_tf_modbus_tcp_client_transaction_result_name(result),
+                            TFNetwork::printf_safe(error_message),
+                            pending_transaction_ticks,
+                            pending_transaction_recvs,
+                            (now_us() - pending_transaction_since).to<millis_t>().as<size_t>());
 
         TFModbusTCPClientTransactionCallback callback = std::move(pending_transaction->callback);
         pending_transaction->callback = nullptr;
@@ -836,10 +836,10 @@ void TFModbusTCPClient::finish_all_transactions(TFModbusTCPClientTransactionResu
 void TFModbusTCPClient::check_pending_transaction_timeout()
 {
     if (pending_transaction != nullptr && deadline_elapsed(pending_transaction_deadline)) {
-        debugfln("check_pending_transaction_timeout() timeout after %zu ticks, %zu recvs, %zu ms",
-                 pending_transaction_ticks,
-                 pending_transaction_recvs,
-                 (now_us() - pending_transaction_since).to<millis_t>().as<size_t>());
+        tf_network_debugfln("() timeout after %zu ticks, %zu recvs, %zu ms",
+                            pending_transaction_ticks,
+                            pending_transaction_recvs,
+                            (now_us() - pending_transaction_since).to<millis_t>().as<size_t>());
 
         char error_message[128];
         snprintf(error_message, sizeof(error_message), "After %zu ticks, %zu recvs, %zu ms",

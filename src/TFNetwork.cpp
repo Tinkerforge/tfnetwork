@@ -19,23 +19,13 @@
 
 #include "TFNetwork.h"
 
-#include <errno.h>
 #include <stdio.h>
-#include <stdarg.h>
 #include <lwip/sockets.h>
 
 const char *TFNetwork::printf_safe(const char *string)
 {
     return string != nullptr ? string : "[nullptr]";
 }
-
-static void vlogfln_dummy(const char *fmt, va_list args)
-{
-    (void)fmt;
-    (void)args;
-}
-
-TFNetworkVLogFLnFunction TFNetwork::vlogfln = vlogfln_dummy;
 
 void TFNetwork::logfln(const char *fmt, ...)
 {
@@ -45,21 +35,6 @@ void TFNetwork::logfln(const char *fmt, ...)
     vlogfln(fmt, args);
     va_end(args);
 }
-
-static void resolve_dummy(const char *host, TFNetworkResolveResultCallback &&callback)
-{
-    (void)host;
-    callback(nullptr, ENOSYS);
-}
-
-TFNetworkResolveFunction TFNetwork::resolve = resolve_dummy;
-
-static uint16_t get_random_uint16_dummy()
-{
-    abort();
-}
-
-TFNetworkGetRandomUint16Function TFNetwork::get_random_uint16 = get_random_uint16_dummy;
 
 void TFNetwork::ip_addr_ntoa(char *buffer, size_t buffer_length, ip_addr_t *address)
 {

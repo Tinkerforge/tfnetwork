@@ -21,10 +21,11 @@
 
 #include <stddef.h>
 #include <functional>
+#include <lwip/ip_addr.h>
 #include <TFTools/Micros.h>
 
+#include "TFNetwork.h"
 #include "TFModbusTCPCommon.h"
-#include "lwip/ip_addr.h"
 
 // configuration
 #ifndef TF_MODBUS_TCP_SERVER_MAX_CLIENT_COUNT
@@ -109,9 +110,9 @@ private:
     bool send_response(TFModbusTCPServerClient *client);
 
     TFModbusTCPByteOrder register_byte_order;
-    bool non_reentrant       = false;
-    int server_fd            = -1;
-    micros_t last_idle_check = 0_s;
+    const char *non_reentrant = nullptr;
+    int server_fd             = -1;
+    micros_t last_idle_check  = 0_s;
     TFModbusTCPServerConnectCallback connect_callback;
     TFModbusTCPServerDisconnectCallback disconnect_callback;
     TFModbusTCPServerRequestCallback request_callback;

@@ -25,7 +25,7 @@
 
 #include "TFNetwork.h"
 
-#define debugfln(fmt, ...) tf_network_debugfln("TFRCTPowerClient[%p]::" fmt, static_cast<void *>(this) __VA_OPT__(,) __VA_ARGS__)
+static const char *class_name = "TFRCTPowerClient";
 
 static uint16_t crc16ccitt(uint8_t *buffer, size_t length)
 {
@@ -89,7 +89,7 @@ const char *get_tf_rct_power_client_transaction_result_name(TFRCTPowerClientTran
 void TFRCTPowerClient::read(uint32_t id, micros_t timeout, TFRCTPowerClientTransactionCallback &&callback)
 {
     if (!callback) {
-        debugfln("callback=nullptr");
+        tf_network_debugfln("(...) callback=nullptr");
         return;
     }
 
@@ -210,13 +210,13 @@ bool TFRCTPowerClient::recv_hook()
             bootloader_last_detected = now_us();
         }
 
-        debugfln("received_byte %u 0x%02x %s| last_received_byte %u 0x%02x %s",
-                 received_byte, received_byte, received_byte == '+' ? "+ " : (received_byte == '-' ? "- " : ""),
-                 last_received_byte, last_received_byte, last_received_byte == '+' ? "+ " : (last_received_byte == '-' ? "- " : ""));
+        tf_network_debugfln("() received_byte %u 0x%02x %s| last_received_byte %u 0x%02x %s",
+                            received_byte, received_byte, received_byte == '+' ? "+ " : (received_byte == '-' ? "- " : ""),
+                            last_received_byte, last_received_byte, last_received_byte == '+' ? "+ " : (last_received_byte == '-' ? "- " : ""));
 
         if (wait_for_start) {
             if (received_byte == '+' && last_received_byte != '-') {
-                debugfln("Received expected start byte");
+                tf_network_debugfln("() received expected start byte");
                 wait_for_start = false;
             }
         }
@@ -225,7 +225,7 @@ bool TFRCTPowerClient::recv_hook()
                 pending_response[pending_response_used++] = received_byte;
             }
             else {
-                debugfln("Received unexpected start byte, starting new response");
+                tf_network_debugfln("() received unexpected start byte, starting new response");
                 pending_response_used = 0;
             }
         }
@@ -241,11 +241,11 @@ bool TFRCTPowerClient::recv_hook()
         last_received_byte = received_byte;
 
         if (pending_response_used == 1 && pending_response[0] != 5) {
-            debugfln("Received response with unexpected command %u, ignoring response", pending_response[0]);
+            tf_network_debugfln("() received response with unexpected command %u, ignoring response", pending_response[0]);
             reset_pending_response();
         }
         else if (pending_response_used == 2 && pending_response[1] != 8) {
-            debugfln("Received response with unexpected length %u, ignoring response", pending_response[1]);
+            tf_network_debugfln("() received response with unexpected length %u, ignoring response", pending_response[1]);
             reset_pending_response();
         }
     }
@@ -264,10 +264,10 @@ bool TFRCTPowerClient::recv_hook()
     uint16_t expected_checksum = ((uint16_t)pending_response[pending_response_used - 2] << 8) | pending_response[pending_response_used - 1];
 
     if (actual_checksum != expected_checksum) {
-        debugfln("Received response [%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x] for ID 0x%08x with checksum mismatch (actual=0x%04x expected=0x%04x), ignoring response",
-                 pending_response[0], pending_response[1], pending_response[2], pending_response[3], pending_response[4], pending_response[5],
-                 pending_response[6], pending_response[7], pending_response[8], pending_response[9], pending_response[10], pending_response[11],
-                 id, actual_checksum, expected_checksum);
+        tf_network_debugfln("() received response [%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x] for ID 0x%08x with checksum mismatch (actual=0x%04x expected=0x%04x), ignoring response",
+                            pending_response[0], pending_response[1], pending_response[2], pending_response[3], pending_response[4], pending_response[5],
+                            pending_response[6], pending_response[7], pending_response[8], pending_response[9], pending_response[10], pending_response[11],
+                            id, actual_checksum, expected_checksum);
 
         reset_pending_response();
         finish_pending_transaction(TFRCTPowerClientTransactionResult::ChecksumMismatch, NAN);
@@ -284,7 +284,7 @@ bool TFRCTPowerClient::recv_hook()
     u.bytes[2] = pending_response[6 + 1];
     u.bytes[3] = pending_response[6 + 0];
 
-    debugfln("Received response for ID 0x%08x with value %f", id, u.value);
+    tf_network_debugfln("() received response for ID 0x%08x with value %f", id, u.value);
 
     reset_pending_response();
     finish_pending_transaction(TFRCTPowerClientTransactionResult::Success, u.value);

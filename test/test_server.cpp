@@ -17,28 +17,10 @@
  * Boston, MA 02111-1307, USA.
  */
 
-#include <stdio.h>
-#include <stdint.h>
-#include <time.h>
-#include <unistd.h>
 #include <signal.h>
-#include <Arduino.h>
+
 #include "../src/TFNetwork.h"
 #include "../src/TFModbusTCPServer.h"
-
-micros_t now_us()
-{
-    struct timeval tv;
-    static int64_t baseline_sec = 0;
-
-    gettimeofday(&tv, nullptr);
-
-    if (baseline_sec == 0) {
-        baseline_sec = tv.tv_sec;
-    }
-
-    return micros_t{(static_cast<int64_t>(tv.tv_sec) - baseline_sec) * 1000000 + tv.tv_usec};
-}
 
 static volatile bool running = true;
 
@@ -53,19 +35,14 @@ void sigint_handler(int dummy)
 
 int main()
 {
-    TFNetwork::vlogfln =
-    [](const char *format, va_list args) {
-        printf("%li | ", static_cast<int64_t>(now_us()));
-        vprintf(format, args);
-        puts("");
-    };
-
     signal(SIGINT, sigint_handler);
 
     TFModbusTCPServer server(TFModbusTCPByteOrder::Host);
 
     ip_addr_t bind_address;
     ip_addr_set_any(bind_address);
+
+    uint16_t holding_register_values[UINT16_MAX] = {};
 
     TFNetwork::logfln("start...");
     bool started = server.start(&bind_address, 502,
@@ -82,7 +59,11 @@ int main()
                           get_tf_modbus_tcp_server_client_disconnect_reason_name(reason),
                           error_number);
     },
-    [](uint8_t unit_id, TFModbusTCPFunctionCode function_code, uint16_t start_address, uint16_t data_count, void *data_values) {
+    [&holding_register_values](uint8_t unit_id, TFModbusTCPFunctionCode function_code, uint16_t start_address, uint16_t data_count, void *data_values) {
+        if (unit_id == 3) {
+            return TFModbusTCPExceptionCode::ForceTimeout;
+        }
+
         if (function_code == TFModbusTCPFunctionCode::ReadCoils) {
             TFNetwork::logfln("read_coils unit_id=%u start_address=%u data_count=%u data_values=...", unit_id, start_address, data_count);
 
@@ -119,10 +100,19 @@ int main()
             TFNetwork::logfln("read_holding_registers unit_id=%u start_address=%u data_count=%u data_values=...", unit_id, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
-                static_cast<uint16_t *>(data_values)[i] = start_address + i;
+                static_cast<uint16_t *>(data_values)[i] = holding_register_values[start_address + i];
 
                 TFNetwork::logfln("  %u: %u", i, static_cast<uint16_t *>(data_values)[i]);
             }
+
+            if (start_address == 5 && data_count == 1) {
+                static_cast<uint16_t *>(data_values)[0] = 1;
+            }
+
+            /*if (start_address == 1034 && data_count == 2) {
+                static_cast<uint16_t *>(data_values)[0] = 0;
+                static_cast<uint16_t *>(data_values)[1] = 0;
+            }*/
 
             return TFModbusTCPExceptionCode::Success;
         }
@@ -150,6 +140,8 @@ int main()
             TFNetwork::logfln("write_multiple_registers unit_id=%u start_address=%u data_count=%u data_values=...", unit_id, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
+                holding_register_values[start_address + i] = static_cast<uint16_t *>(data_values)[i];
+
                 TFNetwork::logfln("  %u: %u", i, static_cast<uint16_t *>(data_values)[i]);
             }
 

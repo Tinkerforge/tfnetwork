@@ -27,7 +27,7 @@
 
 #include "TFNetwork.h"
 
-#define debugfln(fmt, ...) tf_network_debugfln("TFModbusTCPServer[%p]::" fmt, static_cast<void *>(this) __VA_OPT__(,) __VA_ARGS__)
+static const char *class_name = "TFModbusTCPServer";
 
 const char *get_tf_modbus_tcp_server_client_disconnect_reason_name(TFModbusTCPServerDisconnectReason reason)
 {
@@ -66,29 +66,22 @@ bool TFModbusTCPServer::start(ip_addr_t *bind_address, uint16_t port,
                               TFModbusTCPServerDisconnectCallback &&disconnect_callback,
                               TFModbusTCPServerRequestCallback &&request_callback)
 {
+    TF_NETWORK_NON_REENTRANT
+
     char bind_address_str[TF_NETWORK_IP_ADDR_NTOA_BUFFER_LENGTH];
     TFNetwork::ip_addr_ntoa(bind_address_str, sizeof(bind_address_str), bind_address);
 
-    if (non_reentrant) {
-        debugfln("start(bind_address=%s port=%u) non-reentrant", bind_address_str, port);
-
-        errno = EWOULDBLOCK;
-        return false;
-    }
-
-    TFNetwork::NonReentrantScope scope(&non_reentrant);
-
-    debugfln("start(bind_address=%s port=%u)", bind_address_str, port);
+    tf_network_debugfln("(bind_address=%s port=%u)", bind_address_str, port);
 
     if (port == 0 || !connect_callback || !disconnect_callback || !request_callback) {
-        debugfln("start(bind_address=%s port=%u) invalid argument", bind_address_str, port);
+        tf_network_debugfln("(bind_address=%s port=%u) invalid argument", bind_address_str, port);
 
         errno = EINVAL;
         return false;
     }
 
     if (server_fd >= 0) {
-        debugfln("start(bind_address=%s port=%u) already running", bind_address_str, port);
+        tf_network_debugfln("(bind_address=%s port=%u) already running", bind_address_str, port);
 
         errno = EBUSY;
         return false;
@@ -103,7 +96,7 @@ bool TFModbusTCPServer::start(ip_addr_t *bind_address, uint16_t port,
         family = AF_INET6;
     }
     else {
-        debugfln("start(bind_address=%s port=%u) invalid bind address type", bind_address_str, port);
+        tf_network_debugfln("(bind_address=%s port=%u) invalid bind address type", bind_address_str, port);
 
         errno = EINVAL;
         return false;
@@ -114,8 +107,8 @@ bool TFModbusTCPServer::start(ip_addr_t *bind_address, uint16_t port,
     if (pending_fd < 0) {
         int saved_errno = errno;
 
-        debugfln("start(bind_address=%s port=%u) socket() failed: %s (%d)",
-                 bind_address_str, port, strerror(saved_errno), saved_errno);
+        tf_network_debugfln("(bind_address=%s port=%u) socket() failed: %s (%d)",
+                            bind_address_str, port, strerror(saved_errno), saved_errno);
 
         errno = saved_errno;
         return false;
@@ -126,8 +119,8 @@ bool TFModbusTCPServer::start(ip_addr_t *bind_address, uint16_t port,
     if (setsockopt(pending_fd, SOL_SOCKET, SO_REUSEADDR, &reuse_addr, sizeof(reuse_addr)) < 0) {
         int saved_errno = errno;
 
-        debugfln("start(bind_address=%s port=%u) setsockopt(SO_REUSEADDR) failed: %s (%d)",
-                 bind_address_str, port, strerror(saved_errno), saved_errno);
+        tf_network_debugfln("(bind_address=%s port=%u) setsockopt(SO_REUSEADDR) failed: %s (%d)",
+                            bind_address_str, port, strerror(saved_errno), saved_errno);
 
         close(pending_fd);
         errno = saved_errno;
@@ -139,8 +132,8 @@ bool TFModbusTCPServer::start(ip_addr_t *bind_address, uint16_t port,
     if (flags < 0) {
         int saved_errno = errno;
 
-        debugfln("start(bind_address=%s port=%u) fcntl(F_GETFL) failed: %s (%d)",
-                 bind_address_str, port, strerror(saved_errno), saved_errno);
+        tf_network_debugfln("(bind_address=%s port=%u) fcntl(F_GETFL) failed: %s (%d)",
+                            bind_address_str, port, strerror(saved_errno), saved_errno);
 
         close(pending_fd);
         errno = saved_errno;
@@ -150,8 +143,8 @@ bool TFModbusTCPServer::start(ip_addr_t *bind_address, uint16_t port,
     if (fcntl(pending_fd, F_SETFL, flags | O_NONBLOCK) < 0) {
         int saved_errno = errno;
 
-        debugfln("start(bind_address=%s port=%u) fcntl(F_SETFL) failed: %s (%d)",
-                 bind_address_str, port, strerror(saved_errno), saved_errno);
+        tf_network_debugfln("(bind_address=%s port=%u) fcntl(F_SETFL) failed: %s (%d)",
+                            bind_address_str, port, strerror(saved_errno), saved_errno);
 
         close(pending_fd);
         errno = saved_errno;
@@ -184,8 +177,8 @@ bool TFModbusTCPServer::start(ip_addr_t *bind_address, uint16_t port,
         if (setsockopt(pending_fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) < 0) {
             int saved_errno = errno;
 
-            debugfln("start(bind_address=%s port=%u) setsockopt(IPV6_V6ONLY) failed: %s (%d)",
-                     bind_address_str, port, strerror(saved_errno), saved_errno);
+            tf_network_debugfln("(bind_address=%s port=%u) setsockopt(IPV6_V6ONLY) failed: %s (%d)",
+                                bind_address_str, port, strerror(saved_errno), saved_errno);
 
             close(pending_fd);
             errno = saved_errno;
@@ -199,8 +192,8 @@ bool TFModbusTCPServer::start(ip_addr_t *bind_address, uint16_t port,
     if (bind(pending_fd, addr, addr_len) < 0) {
         int saved_errno = errno;
 
-        debugfln("start(bind_address=%s port=%u) bind() failed: %s (%d)",
-                 bind_address_str, port, strerror(saved_errno), saved_errno);
+        tf_network_debugfln("(bind_address=%s port=%u) bind() failed: %s (%d)",
+                            bind_address_str, port, strerror(saved_errno), saved_errno);
 
         close(pending_fd);
         errno = saved_errno;
@@ -210,8 +203,8 @@ bool TFModbusTCPServer::start(ip_addr_t *bind_address, uint16_t port,
     if (listen(pending_fd, 5) < 0) {
         int saved_errno = errno;
 
-        debugfln("start(bind_address=%s port=%u) listen() failed: %s (%d)",
-                 bind_address_str, port, strerror(saved_errno), saved_errno);
+        tf_network_debugfln("(bind_address=%s port=%u) listen() failed: %s (%d)",
+                            bind_address_str, port, strerror(saved_errno), saved_errno);
 
         close(pending_fd);
         errno = saved_errno;
@@ -229,23 +222,16 @@ bool TFModbusTCPServer::start(ip_addr_t *bind_address, uint16_t port,
 // non-reentrant
 bool TFModbusTCPServer::stop()
 {
-    if (non_reentrant) {
-        debugfln("stop() non-reentrant");
-
-        errno = EWOULDBLOCK;
-        return false;
-    }
-
-    TFNetwork::NonReentrantScope scope(&non_reentrant);
+    TF_NETWORK_NON_REENTRANT
 
     if (server_fd < 0) {
-        debugfln("stop() not running");
+        tf_network_debugfln("() not running");
 
         errno = ESRCH;
         return false;
     }
 
-    debugfln("stop()");
+    tf_network_debugfln("()");
 
     shutdown(server_fd, SHUT_RDWR);
     close(server_fd);
@@ -271,12 +257,7 @@ bool TFModbusTCPServer::stop()
 // non-reentrant
 void TFModbusTCPServer::tick()
 {
-    if (non_reentrant) {
-        debugfln("tick() non-reentrant");
-        return;
-    }
-
-    TFNetwork::NonReentrantScope scope(&non_reentrant);
+    TF_NETWORK_NON_REENTRANT
 
     if (server_fd < 0) {
         return;
@@ -303,7 +284,7 @@ void TFModbusTCPServer::tick()
     int readable_fd_count = select(fd_max + 1, &fdset, nullptr, nullptr, &tv);
 
     if (readable_fd_count < 0) {
-        debugfln("tick() select() failed: %s (%d)", strerror(errno), errno);
+        tf_network_debugfln("() select() failed: %s (%d)", strerror(errno), errno);
         return;
     }
 
@@ -318,7 +299,7 @@ void TFModbusTCPServer::tick()
         int socket_fd = accept(server_fd, reinterpret_cast<struct sockaddr *>(&addr_storage), &addr_storage_length);
 
         if (socket_fd < 0) {
-            debugfln("tick() accept() failed: %s (%d)", strerror(errno), errno);
+            tf_network_debugfln("() accept() failed: %s (%d)", strerror(errno), errno);
             return;
         }
 
@@ -353,7 +334,7 @@ void TFModbusTCPServer::tick()
         char peer_address_str[TF_NETWORK_IP_ADDR_NTOA_BUFFER_LENGTH];
         TFNetwork::ip_addr_ntoa(peer_address_str, sizeof(peer_address_str), &peer_address);
 
-        debugfln("tick() accepting connection (socket_fd=%d peer_address=%s port=%u)", socket_fd, peer_address_str, port);
+        tf_network_debugfln("() accepting connection (socket_fd=%d peer_address=%s port=%u)", socket_fd, peer_address_str, port);
         connect_callback(&peer_address, port);
 
         TFModbusTCPServerClientNode *node_prev = nullptr;
@@ -370,7 +351,7 @@ void TFModbusTCPServer::tick()
             TFModbusTCPServerClient *client = static_cast<TFModbusTCPServerClient *>(node);
 
             if (deadline_elapsed(client->last_alive + TF_MODBUS_TCP_SERVER_MIN_DISPLACE_DELAY)) {
-                debugfln("tick() disconnecting client due to displacement by another connection (client=%p)", static_cast<void *>(client));
+                tf_network_debugfln("() disconnecting client due to displacement by another connection (client=%p)", static_cast<void *>(client));
 
                 node_prev->next = nullptr;
                 --client_count;
@@ -380,7 +361,7 @@ void TFModbusTCPServer::tick()
         }
 
         if (client_count >= TF_MODBUS_TCP_SERVER_MAX_CLIENT_COUNT) {
-            debugfln("tick() no free client for connection (socket_fd=%d peer_address=%s port=%u)", socket_fd, peer_address_str, port);
+            tf_network_debugfln("() no free client for connection (socket_fd=%d peer_address=%s port=%u)", socket_fd, peer_address_str, port);
 
             shutdown(socket_fd, SHUT_RDWR);
             close(socket_fd);
@@ -389,8 +370,8 @@ void TFModbusTCPServer::tick()
         else {
             TFModbusTCPServerClient *client = new TFModbusTCPServerClient;
 
-            debugfln("tick() allocating client for connection (client=%p socket_fd=%d peer_address=%s port=%u)",
-                     static_cast<void *>(client), socket_fd, peer_address_str, port);
+            tf_network_debugfln("() allocating client for connection (client=%p socket_fd=%d peer_address=%s port=%u)",
+                                static_cast<void *>(client), socket_fd, peer_address_str, port);
 
             client->socket_fd                      = socket_fd;
             client->peer_address                   = peer_address;
@@ -434,7 +415,7 @@ void TFModbusTCPServer::tick()
         TFModbusTCPServerClient *client = static_cast<TFModbusTCPServerClient *>(node);
 
         if (deadline_elapsed(client->last_alive + TF_MODBUS_TCP_SERVER_MAX_IDLE_DURATION)) {
-            debugfln("tick() disconnecting idle client (client=%p)", static_cast<void *>(client));
+            tf_network_debugfln("() disconnecting idle client (client=%p)", static_cast<void *>(client));
 
             node = nullptr;
             disconnect(client, TFModbusTCPServerDisconnectReason::Idle, -1);
@@ -469,8 +450,8 @@ void TFModbusTCPServer::tick()
                 if (errno != EAGAIN && errno != EWOULDBLOCK) {
                     int saved_errno = errno;
 
-                    debugfln("tick() disconnecting client due to receive error (client=%p errno=%d)",
-                             static_cast<void *>(client), saved_errno);
+                    tf_network_debugfln("() disconnecting client due to receive error (client=%p errno=%d)",
+                                        static_cast<void *>(client), saved_errno);
 
                     node = nullptr;
                     disconnect(client, TFModbusTCPServerDisconnectReason::SocketReceiveFailed, saved_errno);
@@ -480,7 +461,7 @@ void TFModbusTCPServer::tick()
             }
 
             if (result == 0) {
-                debugfln("tick() client disconnected by peer (client=%p)", static_cast<void *>(client));
+                tf_network_debugfln("() client disconnected by peer (client=%p)", static_cast<void *>(client));
 
                 node = nullptr;
                 disconnect(client, TFModbusTCPServerDisconnectReason::DisconnectedByPeer, -1);
@@ -501,8 +482,8 @@ void TFModbusTCPServer::tick()
             uint16_t protocol_id  = ntohs(client->pending_request.header.protocol_id);
 
             if (protocol_id != 0) {
-                debugfln("tick() disconnecting client due to protocol error, wrong protocol ID (client=%p protocol_id=%u)",
-                         static_cast<void *>(client), protocol_id);
+                tf_network_debugfln("() disconnecting client due to protocol error, wrong protocol ID (client=%p protocol_id=%u)",
+                                    static_cast<void *>(client), protocol_id);
 
                 node = nullptr;
                 disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
@@ -510,8 +491,8 @@ void TFModbusTCPServer::tick()
             }
 
             if (frame_length < TF_MODBUS_TCP_MIN_REQUEST_FRAME_LENGTH) {
-                debugfln("tick() disconnecting client due to protocol error, frame length too short (client=%p frame_length=%u)",
-                         static_cast<void *>(client), frame_length);
+                tf_network_debugfln("() disconnecting client due to protocol error, frame length too short (client=%p frame_length=%u)",
+                                    static_cast<void *>(client), frame_length);
 
                 node = nullptr;
                 disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
@@ -519,8 +500,8 @@ void TFModbusTCPServer::tick()
             }
 
             if (frame_length > TF_MODBUS_TCP_MAX_REQUEST_FRAME_LENGTH) {
-                debugfln("tick() disconnecting client due to protocol error, frame length too long (client=%p frame_length=%u)",
-                         static_cast<void *>(client), frame_length);
+                tf_network_debugfln("() disconnecting client due to protocol error, frame length too long (client=%p frame_length=%u)",
+                                    static_cast<void *>(client), frame_length);
 
                 node = nullptr;
                 disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
@@ -544,8 +525,8 @@ void TFModbusTCPServer::tick()
                 if (errno != EAGAIN && errno != EWOULDBLOCK) {
                     int saved_errno = errno;
 
-                    debugfln("tick() disconnecting client due to receive error (client=%p errno=%d)",
-                             static_cast<void *>(client), saved_errno);
+                    tf_network_debugfln("() disconnecting client due to receive error (client=%p errno=%d)",
+                                        static_cast<void *>(client), saved_errno);
 
                     node = nullptr;
                     disconnect(client, TFModbusTCPServerDisconnectReason::SocketReceiveFailed, saved_errno);
@@ -555,7 +536,7 @@ void TFModbusTCPServer::tick()
             }
 
             if (result == 0) {
-                debugfln("tick() client disconnected by peer (client=%p)", static_cast<void *>(client));
+                tf_network_debugfln("() client disconnected by peer (client=%p)", static_cast<void *>(client));
 
                 node = nullptr;
                 disconnect(client, TFModbusTCPServerDisconnectReason::DisconnectedByPeer, -1);
@@ -580,8 +561,8 @@ void TFModbusTCPServer::tick()
                                                + offsetof(TFModbusTCPRequestPayload, byte_count);
 
                 if (frame_length != expected_frame_length) {
-                    debugfln("tick() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                             static_cast<void *>(client), frame_length, expected_frame_length);
+                    tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                                        static_cast<void *>(client), frame_length, expected_frame_length);
 
                     node = nullptr;
                     disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
@@ -619,8 +600,8 @@ void TFModbusTCPServer::tick()
                                                + offsetof(TFModbusTCPRequestPayload, byte_count);
 
                 if (frame_length != expected_frame_length) {
-                    debugfln("tick() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                             static_cast<void *>(client), frame_length, expected_frame_length);
+                    tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                                        static_cast<void *>(client), frame_length, expected_frame_length);
 
                     node = nullptr;
                     disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
@@ -661,8 +642,8 @@ void TFModbusTCPServer::tick()
                                                + offsetof(TFModbusTCPRequestPayload, byte_count);
 
                 if (frame_length != expected_frame_length) {
-                    debugfln("tick() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                             static_cast<void *>(client), frame_length, expected_frame_length);
+                    tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                                        static_cast<void *>(client), frame_length, expected_frame_length);
 
                     node = nullptr;
                     disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
@@ -698,8 +679,8 @@ void TFModbusTCPServer::tick()
                                                + offsetof(TFModbusTCPRequestPayload, byte_count);
 
                 if (frame_length != expected_frame_length) {
-                    debugfln("tick() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                             static_cast<void *>(client), frame_length, expected_frame_length);
+                    tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                                        static_cast<void *>(client), frame_length, expected_frame_length);
 
                     node = nullptr;
                     disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
@@ -733,8 +714,8 @@ void TFModbusTCPServer::tick()
                                           + TF_MODBUS_TCP_MIN_WRITE_COIL_BYTE_COUNT;
 
                 if (frame_length < min_frame_length) {
-                    debugfln("tick() disconnecting client due to protocol error, frame length too short (client=%p frame_length=%u min_frame_length=%u)",
-                             static_cast<void *>(client), frame_length, min_frame_length);
+                    tf_network_debugfln("() disconnecting client due to protocol error, frame length too short (client=%p frame_length=%u min_frame_length=%u)",
+                                        static_cast<void *>(client), frame_length, min_frame_length);
 
                     node = nullptr;
                     disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
@@ -754,8 +735,8 @@ void TFModbusTCPServer::tick()
                                                    + client->pending_request.payload.byte_count;
 
                     if (frame_length != expected_frame_length) {
-                        debugfln("tick() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                                 static_cast<void *>(client), frame_length, expected_frame_length);
+                        tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                                            static_cast<void *>(client), frame_length, expected_frame_length);
 
                         node = nullptr;
                         disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
@@ -788,8 +769,8 @@ void TFModbusTCPServer::tick()
                                           + (TF_MODBUS_TCP_MIN_WRITE_REGISTER_COUNT * 2);
 
                 if (frame_length < min_frame_length) {
-                    debugfln("tick() disconnecting client due to protocol error, frame length too short (client=%p frame_length=%u min_frame_length=%u)",
-                             static_cast<void *>(client), frame_length, min_frame_length);
+                    tf_network_debugfln("() disconnecting client due to protocol error, frame length too short (client=%p frame_length=%u min_frame_length=%u)",
+                                        static_cast<void *>(client), frame_length, min_frame_length);
 
                     node = nullptr;
                     disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
@@ -809,8 +790,8 @@ void TFModbusTCPServer::tick()
                                                    + client->pending_request.payload.byte_count;
 
                     if (frame_length != expected_frame_length) {
-                        debugfln("tick() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                                 static_cast<void *>(client), frame_length, expected_frame_length);
+                        tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                                            static_cast<void *>(client), frame_length, expected_frame_length);
 
                         node = nullptr;
                         disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
@@ -844,8 +825,8 @@ void TFModbusTCPServer::tick()
                                                + offsetof(TFModbusTCPRequestPayload, sentinel);
 
                 if (frame_length != expected_frame_length) {
-                    debugfln("tick() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                             static_cast<void *>(client), frame_length, expected_frame_length);
+                    tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                                        static_cast<void *>(client), frame_length, expected_frame_length);
 
                     node = nullptr;
                     disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
@@ -897,8 +878,8 @@ void TFModbusTCPServer::tick()
             if (!send_response(client)) {
                 int saved_errno = errno;
 
-                debugfln("tick() disconnecting client due to send error (client=%p errno=%d)",
-                        static_cast<void *>(client), saved_errno);
+                tf_network_debugfln("() disconnecting client due to send error (client=%p errno=%d)",
+                                    static_cast<void *>(client), saved_errno);
 
                 node = nullptr;
                 disconnect(client, TFModbusTCPServerDisconnectReason::SocketSendFailed, saved_errno);

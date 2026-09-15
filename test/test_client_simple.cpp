@@ -17,36 +17,15 @@
  * Boston, MA 02111-1307, USA.
  */
 
-#include <stdio.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <time.h>
 #include <netdb.h>
-#include <unistd.h>
 #include <signal.h>
-#include <sys/random.h>
-#include <Arduino.h>
+
 #include "../src/TFNetwork.h"
 #include "../src/TFModbusTCPClient.h"
-#include "../src/TFModbusTCPClientPool.h"
-
-micros_t now_us()
-{
-    struct timeval tv;
-    static int64_t baseline_sec = 0;
-
-    gettimeofday(&tv, nullptr);
-
-    if (baseline_sec == 0) {
-        baseline_sec = tv.tv_sec;
-    }
-
-    return micros_t{(static_cast<int64_t>(tv.tv_sec) - baseline_sec) * 1000000 + tv.tv_usec};
-}
 
 static volatile bool running = true;
 
-void sigint_handler(int dummy)
+static void sigint_handler(int dummy)
 {
     (void)dummy;
 
@@ -55,45 +34,26 @@ void sigint_handler(int dummy)
     running = false;
 }
 
+void TFNetwork::resolve(const char *host, TFNetworkResolveResultCallback &&callback)
+{
+    hostent *result = gethostbyname(host);
+
+    if (result == nullptr) {
+        callback(nullptr, h_errno);
+    }
+    else {
+        ip_addr_t address;
+        ip_addr_set_ip4_u32_val(address, ((struct in_addr *)result->h_addr)->s_addr);
+
+        callback(&address, 0);
+    }
+}
+
 int main()
 {
-    TFNetwork::vlogfln =
-    [](const char *format, va_list args) {
-        printf("%li | ", (int64_t)now_us());
-        vprintf(format, args);
-        puts("");
-    };
-
-    TFNetwork::get_random_uint16 =
-    []() {
-        uint16_t r;
-
-        if (getrandom(&r, sizeof(r), 0) != sizeof(r)) {
-            abort();
-        }
-
-        return r;
-    };
-
     signal(SIGINT, sigint_handler);
 
-    std::function<void(ip_addr_t *address, int error_number)> resolve_callback;
     TFModbusTCPClient client(TFModbusTCPByteOrder::Host);
-
-    TFNetwork::resolve =
-    [](const char *host, std::function<void(ip_addr_t *address, int error_number)> &&callback) {
-        hostent *result = gethostbyname(host);
-
-        if (result == nullptr) {
-            callback(nullptr, h_errno);
-        }
-        else {
-            ip_addr_t address;
-            ip_addr_set_ip4_u32_val(address, ((struct in_addr *)result->h_addr)->s_addr);
-
-            callback(&address, 0);
-        }
-    };
 
     TFNetwork::logfln("connect...");
     client.connect("localhost", 502,

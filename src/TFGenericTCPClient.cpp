@@ -27,7 +27,7 @@
 
 #include "TFNetwork.h"
 
-#define debugfln(fmt, ...) tf_network_debugfln("TFGenericTCPClient[%p]::" fmt, static_cast<void *>(this) __VA_OPT__(,) __VA_ARGS__)
+static const char *class_name = "TFGenericTCPClient";
 
 const char *get_tf_generic_tcp_client_connect_result_name(TFGenericTCPClientConnectResult result)
 {
@@ -40,9 +40,6 @@ const char *get_tf_generic_tcp_client_connect_result_name(TFGenericTCPClientConn
 
     case TFGenericTCPClientConnectResult::NoFreePoolShare:
         return "NoFreePoolShare";
-
-    case TFGenericTCPClientConnectResult::NonReentrant:
-        return "NonReentrant";
 
     case TFGenericTCPClientConnectResult::AlreadyConnected:
         return "AlreadyConnected";
@@ -90,9 +87,6 @@ const char *get_tf_generic_tcp_client_connect_result_name(TFGenericTCPClientConn
 const char *get_tf_generic_tcp_client_disconnect_result_name(TFGenericTCPClientDisconnectResult result)
 {
     switch (result) {
-    case TFGenericTCPClientDisconnectResult::NonReentrant:
-        return "NonReentrant";
-
     case TFGenericTCPClientDisconnectResult::NotConnected:
         return "NotConnected";
 
@@ -204,32 +198,26 @@ void TFGenericTCPClient::connect(const char *host, uint16_t port,
                                  TFGenericTCPClientConnectCallback &&connect_callback,
                                  TFGenericTCPClientDisconnectCallback &&disconnect_callback)
 {
+    TF_NETWORK_NON_REENTRANT
+
     if (!connect_callback) {
-        debugfln("connect(host=%s port=%u) invalid argument", TFNetwork::printf_safe(host), port);
+        tf_network_debugfln("(host=%s port=%u) invalid argument", TFNetwork::printf_safe(host), port);
         return;
     }
-
-    if (non_reentrant) {
-        debugfln("connect(host=%s port=%u) non-reentrant", TFNetwork::printf_safe(host), port);
-        connect_callback(TFGenericTCPClientConnectResult::NonReentrant, -1);
-        return;
-    }
-
-    TFNetwork::NonReentrantScope scope(&non_reentrant);
 
     if (host == nullptr || strlen(host) == 0 || port == 0 || !disconnect_callback) {
-        debugfln("connect(host=%s port=%u) invalid argument", TFNetwork::printf_safe(host), port);
+        tf_network_debugfln("(host=%s port=%u) invalid argument", TFNetwork::printf_safe(host), port);
         connect_callback(TFGenericTCPClientConnectResult::InvalidArgument, -1);
         return;
     }
 
     if (this->host != nullptr) {
-        debugfln("connect(host=%s port=%u) already connected", TFNetwork::printf_safe(host), port);
+        tf_network_debugfln("(host=%s port=%u) already connected", TFNetwork::printf_safe(host), port);
         connect_callback(TFGenericTCPClientConnectResult::AlreadyConnected, -1);
         return;
     }
 
-    debugfln("connect(host=%s port=%u) pending", TFNetwork::printf_safe(host), port);
+    tf_network_debugfln("(host=%s port=%u) pending", TFNetwork::printf_safe(host), port);
 
     this->host                        = strdup(host);
     this->port                        = port;
@@ -240,19 +228,14 @@ void TFGenericTCPClient::connect(const char *host, uint16_t port,
 // non-reentrant
 TFGenericTCPClientDisconnectResult TFGenericTCPClient::disconnect()
 {
-    if (non_reentrant) {
-        debugfln("disconnect() non-reentrant (host=%s port=%u)", TFNetwork::printf_safe(host), port);
-        return TFGenericTCPClientDisconnectResult::NonReentrant;
-    }
-
-    TFNetwork::NonReentrantScope scope(&non_reentrant);
+    TF_NETWORK_NON_REENTRANT
 
     if (host == nullptr) {
-        debugfln("disconnect() not connected");
+        tf_network_debugfln("() not connected");
         return TFGenericTCPClientDisconnectResult::NotConnected;
     }
 
-    debugfln("disconnect() disconnecting (host=%s port=%u)", host, port);
+    tf_network_debugfln("() disconnecting (host=%s port=%u)", host, port);
 
     TFGenericTCPClientConnectCallback connect_callback       = std::move(this->connect_callback);
     TFGenericTCPClientDisconnectCallback disconnect_callback = std::move(this->disconnect_callback);
@@ -289,12 +272,7 @@ TFGenericTCPClientConnectionStatus TFGenericTCPClient::get_connection_status() c
 // non-reentrant
 void TFGenericTCPClient::tick()
 {
-    if (non_reentrant) {
-        debugfln("tick() non-reentrant");
-        return;
-    }
-
-    TFNetwork::NonReentrantScope scope(&non_reentrant);
+    TF_NETWORK_NON_REENTRANT
 
     if (host == nullptr) {
         return;
@@ -307,15 +285,15 @@ void TFGenericTCPClient::tick()
             resolve_pending             = true;
             uint32_t current_resolve_id = ++resolve_id;
 
-            debugfln("tick() resolving (host=%s current_resolve_id=%u)", host, current_resolve_id);
+            tf_network_debugfln("() resolving (host=%s current_resolve_id=%u)", host, current_resolve_id);
 
             TFNetwork::resolve(host,
             [this, current_resolve_id](ip_addr_t *address, int error_number) {
                 char address_str[TF_NETWORK_IP_ADDR_NTOA_BUFFER_LENGTH];
                 TFNetwork::ip_addr_ntoa(address_str, sizeof(address_str), address);
 
-                debugfln("tick() resolved (resolve_pending=%d current_resolve_id=%u resolve_id=%u address=%s error_number=%d)",
-                         static_cast<int>(resolve_pending), current_resolve_id, resolve_id, address_str, error_number);
+                tf_network_debugfln("() resolved (resolve_pending=%d current_resolve_id=%u resolve_id=%u address=%s error_number=%d)",
+                                    static_cast<int>(resolve_pending), current_resolve_id, resolve_id, address_str, error_number);
 
                 if (!resolve_pending || current_resolve_id != resolve_id) {
                     return;
@@ -341,7 +319,7 @@ void TFGenericTCPClient::tick()
             char pending_host_address_str[TF_NETWORK_IP_ADDR_NTOA_BUFFER_LENGTH];
             TFNetwork::ip_addr_ntoa(pending_host_address_str, sizeof(pending_host_address_str), &pending_host_address);
 
-            debugfln("tick() connecting (host=%s pending_host_address=%s)", host, pending_host_address_str);
+            tf_network_debugfln("() connecting (host=%s pending_host_address=%s)", host, pending_host_address_str);
 
             int family;
 
@@ -550,8 +528,8 @@ bool TFGenericTCPClient::send(const uint8_t *buffer, size_t length)
 
         buffer_str[(length - offset - 1) * 3 + 2] = '\0';
 
-        debugfln("send(buffer=%p length=%zu) sent (tries_remaining=%zu offset=%zu length_remaining=%zu buffer=%s result=%zd errno=%d)",
-                 static_cast<const void *>(buffer), length, tries_remaining, offset, length - offset, buffer_str, result, saved_errno);
+        tf_network_debugfln("(buffer=%p length=%zu) sent (tries_remaining=%zu offset=%zu length_remaining=%zu buffer=%s result=%zd errno=%d)",
+                            static_cast<const void *>(buffer), length, tries_remaining, offset, length - offset, buffer_str, result, saved_errno);
 #endif
 
         if (result < 0) {
@@ -583,7 +561,7 @@ ssize_t TFGenericTCPClient::recv(uint8_t *buffer, size_t length)
 #if defined(TF_NETWORK_DEBUG_LOG) && TF_NETWORK_DEBUG_LOG > 1
     if (result <= 0) {
         if (result == 0 || (saved_errno != EAGAIN && saved_errno != EWOULDBLOCK)) {
-            debugfln("recv(buffer=%p length=%zu) received (result=%zd errno=%d)", static_cast<void *>(buffer), length, result, saved_errno);
+            tf_network_debugfln("(buffer=%p length=%zu) received (result=%zd errno=%d)", static_cast<void *>(buffer), length, result, saved_errno);
         }
     }
     else {
@@ -600,7 +578,7 @@ ssize_t TFGenericTCPClient::recv(uint8_t *buffer, size_t length)
 
         buffer_str[static_cast<size_t>(result - 1) * 3 + 2] = '\0';
 
-        debugfln("recv(buffer=%p length=%zu) received (buffer=%s result=%zd errno=%d)", static_cast<void *>(buffer), length, buffer_str, result, saved_errno);
+        tf_network_debugfln("(buffer=%p length=%zu) received (buffer=%s result=%zd errno=%d)", static_cast<void *>(buffer), length, buffer_str, result, saved_errno);
         free(buffer_str);
     }
 #endif

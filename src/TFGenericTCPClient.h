@@ -28,6 +28,8 @@
 #include <functional>
 #include <TFTools/Micros.h>
 
+#include "TFNetwork.h"
+
 // configuration
 #ifndef TF_GENERIC_TCP_CLIENT_MAX_TICK_DURATION
 #define TF_GENERIC_TCP_CLIENT_MAX_TICK_DURATION 10_ms
@@ -46,7 +48,6 @@ enum class TFGenericTCPClientConnectResult
     InvalidArgument,
     NoFreePoolSlot,
     NoFreePoolShare,
-    NonReentrant,
     AlreadyConnected,
     AbortRequested,
     ResolveFailed,            // errno as received from resolve callback
@@ -66,7 +67,6 @@ const char *get_tf_generic_tcp_client_connect_result_name(TFGenericTCPClientConn
 
 enum class TFGenericTCPClientDisconnectResult
 {
-    NonReentrant,
     NotConnected,
     Disconnected,
 };
@@ -141,7 +141,7 @@ protected:
     void disconnect(TFGenericTCPClientDisconnectReason reason, int error_number);
 
     TFGenericTCPClientTransferHook *transfer_hook_head = nullptr;
-    bool non_reentrant                                 = false;
+    const char *non_reentrant                          = nullptr;
     char *host                                         = nullptr;
     uint16_t port                                      = 0;
     TFGenericTCPClientConnectCallback connect_callback;

@@ -17,29 +17,10 @@
  * Boston, MA 02111-1307, USA.
  */
 
-#include <stdio.h>
-#include <stdint.h>
-#include <time.h>
-#include <unistd.h>
 #include <signal.h>
-#include <string.h>
-#include <Arduino.h>
+
 #include "../src/TFNetwork.h"
 #include "../src/TFModbusTCPServer.h"
-
-micros_t now_us()
-{
-    struct timeval tv;
-    static int64_t baseline_sec = 0;
-
-    gettimeofday(&tv, nullptr);
-
-    if (baseline_sec == 0) {
-        baseline_sec = tv.tv_sec;
-    }
-
-    return micros_t{(static_cast<int64_t>(tv.tv_sec) - baseline_sec) * 1000000 + tv.tv_usec};
-}
 
 static volatile bool running = true;
 
@@ -66,13 +47,6 @@ uint32_t f32_to_u32(float value)
 
 int main()
 {
-    TFNetwork::vlogfln =
-    [](const char *format, va_list args) {
-        printf("%li | ", static_cast<int64_t>(now_us()));
-        vprintf(format, args);
-        puts("");
-    };
-
     signal(SIGINT, sigint_handler);
 
     TFModbusTCPServer server(TFModbusTCPByteOrder::Host);

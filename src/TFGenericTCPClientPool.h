@@ -81,6 +81,6 @@ protected:
 private:
     void release(size_t slot_index, size_t share_index, TFGenericTCPClientDisconnectReason reason, int error_number, bool disconnect);
 
-    bool non_reentrant = false;
+    const char *non_reentrant = nullptr;
     TFGenericTCPClientPoolSlot *slots[TF_GENERIC_TCP_CLIENT_POOL_MAX_SLOT_COUNT];
 };

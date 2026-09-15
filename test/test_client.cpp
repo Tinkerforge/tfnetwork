@@ -17,36 +17,16 @@
  * Boston, MA 02111-1307, USA.
  */
 
-#include <stdio.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <time.h>
 #include <netdb.h>
-#include <unistd.h>
 #include <signal.h>
-#include <sys/random.h>
 #include <Arduino.h>
+
 #include "../src/TFNetwork.h"
 #include "../src/TFModbusTCPClient.h"
-#include "../src/TFModbusTCPClientPool.h"
-
-micros_t now_us()
-{
-    struct timeval tv;
-    static int64_t baseline_sec = 0;
-
-    gettimeofday(&tv, nullptr);
-
-    if (baseline_sec == 0) {
-        baseline_sec = tv.tv_sec;
-    }
-
-    return micros_t{(static_cast<int64_t>(tv.tv_sec) - baseline_sec) * 1000000 + tv.tv_usec};
-}
 
 static volatile bool running = true;
 
-void sigint_handler(int dummy)
+static void sigint_handler(int dummy)
 {
     (void)dummy;
 
@@ -55,43 +35,26 @@ void sigint_handler(int dummy)
     running = false;
 }
 
+static char *resolve_host = nullptr;
+static TFNetworkResolveResultCallback resolve_callback;
+
+void TFNetwork::resolve(const char *host, TFNetworkResolveResultCallback &&callback)
+{
+    resolve_host = strdup(host);
+    resolve_callback = std::move(callback);
+}
+
 int main()
 {
-    TFNetwork::vlogfln =
-    [](const char *format, va_list args) {
-        printf("%li | ", (int64_t)now_us());
-        vprintf(format, args);
-        puts("");
-    };
-
-    TFNetwork::get_random_uint16 =
-    []() {
-        uint16_t r;
-
-        if (getrandom(&r, sizeof(r), 0) != sizeof(r)) {
-            abort();
-        }
-
-        return r;
-    };
-
     signal(SIGINT, sigint_handler);
 
     uint16_t read_register_buffer[2] = {0, 0};
     uint16_t write_register_buffer;
     uint8_t read_coil_buffer[2] = {0, 0};
     uint8_t write_coil_buffer;
-    char *resolve_host = nullptr;
-    std::function<void(ip_addr_t *address, int error_number)> resolve_callback;
     TFModbusTCPClient client(TFModbusTCPByteOrder::Host);
     micros_t next_read_time = -1_s;
     micros_t next_reconnect;
-
-    TFNetwork::resolve =
-    [&resolve_host, &resolve_callback](const char *host, std::function<void(ip_addr_t *address, int error_number)> &&callback) {
-        resolve_host = strdup(host);
-        resolve_callback = std::move(callback);
-    };
 
     TFNetwork::logfln(" connect...");
     client.connect("localhost", 502,
