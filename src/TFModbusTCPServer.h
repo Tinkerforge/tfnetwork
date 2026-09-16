@@ -62,11 +62,12 @@ enum class TFModbusTCPServerDisconnectReason
 
 const char *get_tf_modbus_tcp_server_client_disconnect_reason_name(TFModbusTCPServerDisconnectReason reason);
 
-typedef std::function<void(const ip_addr_t *peer_address, uint16_t port)> TFModbusTCPServerConnectCallback;
+typedef std::function<void(uint64_t connection_id, const ip_addr_t *peer_address, uint16_t port)> TFModbusTCPServerConnectCallback;
 
-typedef std::function<void(const ip_addr_t * peer_address, uint16_t port, TFModbusTCPServerDisconnectReason reason, int error_number)> TFModbusTCPServerDisconnectCallback;
+typedef std::function<void(uint64_t connection_id, const ip_addr_t *peer_address, uint16_t port, TFModbusTCPServerDisconnectReason reason, int error_number)> TFModbusTCPServerDisconnectCallback;
 
-typedef std::function<TFModbusTCPExceptionCode(uint8_t unit_id,
+typedef std::function<TFModbusTCPExceptionCode(uint64_t connection_id,
+                                               uint8_t unit_id,
                                                TFModbusTCPFunctionCode function_code,
                                                uint16_t start_address,
                                                uint16_t data_count,
@@ -79,6 +80,7 @@ struct TFModbusTCPServerClientNode
 
 struct TFModbusTCPServerClient : public TFModbusTCPServerClientNode
 {
+    uint64_t connection_id;
     int socket_fd;
     ip_addr_t peer_address;
     uint16_t port;
@@ -89,6 +91,18 @@ struct TFModbusTCPServerClient : public TFModbusTCPServerClientNode
     size_t pending_request_payload_used;
     TFModbusTCPResponse response;
 };
+
+enum class TFModbusTCPServerTransferDirection
+{
+    Send,
+    Receive,
+};
+
+const char *get_tf_modbus_tcp_server_transfer_direction_name(TFModbusTCPServerTransferDirection direction);
+
+typedef std::function<void(TFModbusTCPServerTransferDirection direction, uint64_t connection_id, const uint8_t *buffer, size_t length)> TFModbusTCPServerTransferCallback;
+
+struct TFModbusTCPServerTransferHook;
 
 class TFModbusTCPServer final
 {
@@ -105,16 +119,21 @@ public:
     bool stop(); // non-reentrant
     void tick(); // non-reentrant
 
+    TFModbusTCPServerTransferHook *add_transfer_hook(TFModbusTCPServerTransferCallback &&callback);
+    bool remove_transfer_hook(TFModbusTCPServerTransferHook *hook);
+
 private:
     void disconnect(TFModbusTCPServerClient *client, TFModbusTCPServerDisconnectReason reason, int error_number);
     bool send_response(TFModbusTCPServerClient *client);
 
     TFModbusTCPByteOrder register_byte_order;
-    const char *non_reentrant = nullptr;
-    int server_fd             = -1;
-    micros_t last_idle_check  = 0_s;
+    const char *non_reentrant   = nullptr;
+    int server_fd               = -1;
+    micros_t last_idle_check    = 0_s;
+    uint64_t next_connection_id = 0;
     TFModbusTCPServerConnectCallback connect_callback;
     TFModbusTCPServerDisconnectCallback disconnect_callback;
     TFModbusTCPServerRequestCallback request_callback;
     TFModbusTCPServerClientNode client_sentinel;
+    TFModbusTCPServerTransferHook *transfer_hook_head = nullptr;
 };

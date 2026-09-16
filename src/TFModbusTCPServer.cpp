@@ -60,6 +60,26 @@ const char *get_tf_modbus_tcp_server_client_disconnect_reason_name(TFModbusTCPSe
     return "<Unknown>";
 }
 
+const char *get_tf_modbus_tcp_server_transfer_direction_name(TFModbusTCPServerTransferDirection direction)
+{
+    switch (direction) {
+    case TFModbusTCPServerTransferDirection::Send:
+        return "Send";
+
+    case TFModbusTCPServerTransferDirection::Receive:
+        return "Receive";
+    }
+
+    return "<Unknown>";
+}
+
+
+struct TFModbusTCPServerTransferHook
+{
+    TFModbusTCPServerTransferCallback callback;
+    TFModbusTCPServerTransferHook *next;
+};
+
 // non-reentrant
 bool TFModbusTCPServer::start(ip_addr_t *bind_address, uint16_t port,
                               TFModbusTCPServerConnectCallback &&connect_callback,
@@ -303,6 +323,8 @@ void TFModbusTCPServer::tick()
             return;
         }
 
+        uint64_t connection_id = this->next_connection_id++;
+
         ip_addr_t peer_address{};
         uint16_t port = 0;
 
@@ -334,8 +356,8 @@ void TFModbusTCPServer::tick()
         char peer_address_str[TF_NETWORK_IP_ADDR_NTOA_BUFFER_LENGTH];
         TFNetwork::ip_addr_ntoa(peer_address_str, sizeof(peer_address_str), &peer_address);
 
-        tf_network_debugfln("() accepting connection (socket_fd=%d peer_address=%s port=%u)", socket_fd, peer_address_str, port);
-        connect_callback(&peer_address, port);
+        tf_network_debugfln("() accepting connection (id=%llu socket_fd=%d peer_address=%s port=%u)", connection_id, socket_fd, peer_address_str, port);
+        connect_callback(connection_id, &peer_address, port);
 
         TFModbusTCPServerClientNode *node_prev = nullptr;
         TFModbusTCPServerClientNode *node      = &client_sentinel;
@@ -361,18 +383,19 @@ void TFModbusTCPServer::tick()
         }
 
         if (client_count >= TF_MODBUS_TCP_SERVER_MAX_CLIENT_COUNT) {
-            tf_network_debugfln("() no free client for connection (socket_fd=%d peer_address=%s port=%u)", socket_fd, peer_address_str, port);
+            tf_network_debugfln("() no free client for connection (id=%llu socket_fd=%d peer_address=%s port=%u)", connection_id, socket_fd, peer_address_str, port);
 
             shutdown(socket_fd, SHUT_RDWR);
             close(socket_fd);
-            disconnect_callback(&peer_address, port, TFModbusTCPServerDisconnectReason::NoFreeClient, -1);
+            disconnect_callback(connection_id, &peer_address, port, TFModbusTCPServerDisconnectReason::NoFreeClient, -1);
         }
         else {
             TFModbusTCPServerClient *client = new TFModbusTCPServerClient;
 
-            tf_network_debugfln("() allocating client for connection (client=%p socket_fd=%d peer_address=%s port=%u)",
-                                static_cast<void *>(client), socket_fd, peer_address_str, port);
+            tf_network_debugfln("() allocating client for connection (id=%llu client=%p socket_fd=%d peer_address=%s port=%u)",
+                                connection_id, static_cast<void *>(client), socket_fd, peer_address_str, port);
 
+            client->connection_id                  = connection_id;
             client->socket_fd                      = socket_fd;
             client->peer_address                   = peer_address;
             client->port                           = port;
@@ -468,6 +491,18 @@ void TFModbusTCPServer::tick()
                 continue;
             }
 
+            if (transfer_hook_head != nullptr) {
+                TFModbusTCPServerTransferHook *hook = transfer_hook_head;
+
+                while (hook != nullptr) {
+                    TFModbusTCPServerTransferHook *next = hook->next;
+
+                    hook->callback(TFModbusTCPServerTransferDirection::Receive, client->connection_id, client->pending_request.header.bytes + client->pending_request_header_used, result);
+
+                    hook = next;
+                }
+            }
+
             client->pending_request_header_used += result;
             pending_request_header_missing      -= result;
 
@@ -543,6 +578,18 @@ void TFModbusTCPServer::tick()
                 continue;
             }
 
+            if (transfer_hook_head != nullptr) {
+                TFModbusTCPServerTransferHook *hook = transfer_hook_head;
+
+                while (hook != nullptr) {
+                    TFModbusTCPServerTransferHook *next = hook->next;
+
+                    hook->callback(TFModbusTCPServerTransferDirection::Receive, client->connection_id, client->pending_request.payload.bytes + client->pending_request_payload_used, result);
+
+                    hook = next;
+                }
+            }
+
             client->pending_request_payload_used += result;
             pending_request_payload_missing      -= result;
 
@@ -581,7 +628,8 @@ void TFModbusTCPServer::tick()
                                                          + offsetof(TFModbusTCPResponsePayload, coil_values)
                                                          + client->response.payload.byte_count;
 
-                    exception_code = request_callback(client->pending_request.header.unit_id,
+                    exception_code = request_callback(client->connection_id,
+                                                      client->pending_request.header.unit_id,
                                                       static_cast<TFModbusTCPFunctionCode>(client->pending_request.payload.function_code),
                                                       ntohs(client->pending_request.payload.start_address),
                                                       data_count,
@@ -620,7 +668,8 @@ void TFModbusTCPServer::tick()
                                                          + offsetof(TFModbusTCPResponsePayload, register_values)
                                                          + client->response.payload.byte_count;
 
-                    exception_code = request_callback(client->pending_request.header.unit_id,
+                    exception_code = request_callback(client->connection_id,
+                                                      client->pending_request.header.unit_id,
                                                       static_cast<TFModbusTCPFunctionCode>(client->pending_request.payload.function_code),
                                                       ntohs(client->pending_request.payload.start_address),
                                                       data_count,
@@ -663,7 +712,8 @@ void TFModbusTCPServer::tick()
 
                     uint8_t coil_values[1] = {static_cast<uint8_t>(data_value == 0xFF00 ? 1 : 0)};
 
-                    exception_code = request_callback(client->pending_request.header.unit_id,
+                    exception_code = request_callback(client->connection_id,
+                                                      client->pending_request.header.unit_id,
                                                       TFModbusTCPFunctionCode::WriteMultipleCoils,
                                                       ntohs(client->pending_request.payload.start_address),
                                                       1,
@@ -698,7 +748,8 @@ void TFModbusTCPServer::tick()
                     register_values[0] = ntohs(register_values[0]);
                 }
 
-                exception_code = request_callback(client->pending_request.header.unit_id,
+                exception_code = request_callback(client->connection_id,
+                                                      client->pending_request.header.unit_id,
                                                   TFModbusTCPFunctionCode::WriteMultipleRegisters,
                                                   ntohs(client->pending_request.payload.start_address),
                                                   1,
@@ -752,7 +803,8 @@ void TFModbusTCPServer::tick()
                         client->pending_request.payload.coil_values[client->pending_request.payload.byte_count - 1] &= (1u << (data_count % 8)) - 1;
                     }
 
-                    exception_code = request_callback(client->pending_request.header.unit_id,
+                    exception_code = request_callback(client->connection_id,
+                                                      client->pending_request.header.unit_id,
                                                       static_cast<TFModbusTCPFunctionCode>(client->pending_request.payload.function_code),
                                                       ntohs(client->pending_request.payload.start_address),
                                                       data_count,
@@ -809,7 +861,8 @@ void TFModbusTCPServer::tick()
                         }
                     }
 
-                    exception_code = request_callback(client->pending_request.header.unit_id,
+                    exception_code = request_callback(client->connection_id,
+                                                      client->pending_request.header.unit_id,
                                                       static_cast<TFModbusTCPFunctionCode>(client->pending_request.payload.function_code),
                                                       ntohs(client->pending_request.payload.start_address),
                                                       data_count,
@@ -846,7 +899,8 @@ void TFModbusTCPServer::tick()
                     register_values[1] = ntohs(register_values[1]);
                 }
 
-                exception_code = request_callback(client->pending_request.header.unit_id,
+                exception_code = request_callback(client->connection_id,
+                                                  client->pending_request.header.unit_id,
                                                   TFModbusTCPFunctionCode::MaskWriteRegister,
                                                   ntohs(client->pending_request.payload.start_address),
                                                   2,
@@ -899,7 +953,7 @@ void TFModbusTCPServer::disconnect(TFModbusTCPServerClient *client, TFModbusTCPS
 {
     shutdown(client->socket_fd, SHUT_RDWR);
     close(client->socket_fd);
-    disconnect_callback(&client->peer_address, client->port, reason, error_number);
+    disconnect_callback(client->connection_id, &client->peer_address, client->port, reason, error_number);
     delete client;
 }
 
@@ -923,8 +977,50 @@ bool TFModbusTCPServer::send_response(TFModbusTCPServerClient *client)
             return false;
         }
 
+        if (transfer_hook_head != nullptr) {
+            TFModbusTCPServerTransferHook *hook = transfer_hook_head;
+
+            while (hook != nullptr) {
+                TFModbusTCPServerTransferHook *next = hook->next;
+
+                hook->callback(TFModbusTCPServerTransferDirection::Send, client->connection_id, buffer + buffer_send, result);
+
+                hook = next;
+            }
+        }
+
         buffer_send += result;
     }
 
     return true;
+}
+
+TFModbusTCPServerTransferHook *TFModbusTCPServer::add_transfer_hook(TFModbusTCPServerTransferCallback &&callback)
+{
+    TFModbusTCPServerTransferHook *hook = new TFModbusTCPServerTransferHook;
+
+    hook->callback = std::move(callback);
+    hook->next     = transfer_hook_head;
+
+    transfer_hook_head = hook;
+
+    return hook;
+}
+
+bool TFModbusTCPServer::remove_transfer_hook(TFModbusTCPServerTransferHook *hook)
+{
+    TFModbusTCPServerTransferHook **prev_next_ptr = &transfer_hook_head;
+
+    while (*prev_next_ptr != nullptr) {
+        if (*prev_next_ptr == hook) {
+            *prev_next_ptr = (*prev_next_ptr)->next;
+            delete hook;
+
+            return true;
+        }
+
+        prev_next_ptr = &(*prev_next_ptr)->next;
+    }
+
+    return false;
 }
