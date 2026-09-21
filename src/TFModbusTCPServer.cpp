@@ -21,6 +21,7 @@
 
 #include <errno.h>
 #include <stddef.h>
+#include <inttypes.h>
 #include <string.h>
 #include <lwip/sockets.h>
 #include <algorithm>
@@ -356,7 +357,7 @@ void TFModbusTCPServer::tick()
         char peer_address_str[TF_NETWORK_IP_ADDR_NTOA_BUFFER_LENGTH];
         TFNetwork::ip_addr_ntoa(peer_address_str, sizeof(peer_address_str), &peer_address);
 
-        tf_network_debugfln("() accepting connection (id=%llu socket_fd=%d peer_address=%s port=%u)", connection_id, socket_fd, peer_address_str, port);
+        tf_network_debugfln("() accepting connection (id=%" PRIu64 " socket_fd=%d peer_address=%s port=%u)", connection_id, socket_fd, peer_address_str, port);
         connect_callback(connection_id, &peer_address, port);
 
         TFModbusTCPServerClientNode *node_prev = nullptr;
@@ -383,7 +384,7 @@ void TFModbusTCPServer::tick()
         }
 
         if (client_count >= TF_MODBUS_TCP_SERVER_MAX_CLIENT_COUNT) {
-            tf_network_debugfln("() no free client for connection (id=%llu socket_fd=%d peer_address=%s port=%u)", connection_id, socket_fd, peer_address_str, port);
+            tf_network_debugfln("() no free client for connection (id=%" PRIu64 " socket_fd=%d peer_address=%s port=%u)", connection_id, socket_fd, peer_address_str, port);
 
             shutdown(socket_fd, SHUT_RDWR);
             close(socket_fd);
@@ -392,7 +393,7 @@ void TFModbusTCPServer::tick()
         else {
             TFModbusTCPServerClient *client = new TFModbusTCPServerClient;
 
-            tf_network_debugfln("() allocating client for connection (id=%llu client=%p socket_fd=%d peer_address=%s port=%u)",
+            tf_network_debugfln("() allocating client for connection (id=%" PRIu64 " client=%p socket_fd=%d peer_address=%s port=%u)",
                                 connection_id, static_cast<void *>(client), socket_fd, peer_address_str, port);
 
             client->connection_id                  = connection_id;

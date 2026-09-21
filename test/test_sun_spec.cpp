@@ -17,6 +17,7 @@
  * Boston, MA 02111-1307, USA.
  */
 
+#include <inttypes.h>
 #include <signal.h>
 
 #include "../src/TFNetwork.h"
@@ -231,23 +232,27 @@ int main()
 
     uint16_t register_count = sizeof(register_data) / sizeof(register_data[0]);
 
-    server.start(&bind_address, 502,
-    [](const ip_addr_t *peer_address, uint16_t port) {
+    TFNetwork::logfln("start...");
+    bool started = server.start(&bind_address, 502,
+    [](uint64_t connection_id, const ip_addr_t *peer_address, uint16_t port) {
         char address_str[TF_NETWORK_IP_ADDR_NTOA_BUFFER_LENGTH];
         TFNetwork::ip_addr_ntoa(address_str, sizeof(address_str), const_cast<ip_addr_t *>(peer_address));
-        TFNetwork::logfln("connected peer_address=%s port=%u", address_str, port);
+        TFNetwork::logfln("connected connection_id=%" PRIu64 " peer_address=%s port=%u", connection_id, address_str, port);
     },
-    [](const ip_addr_t *peer_address, uint16_t port, TFModbusTCPServerDisconnectReason reason, int error_number) {
+    [](uint64_t connection_id, const ip_addr_t *peer_address, uint16_t port, TFModbusTCPServerDisconnectReason reason, int error_number) {
         char address_str[TF_NETWORK_IP_ADDR_NTOA_BUFFER_LENGTH];
         TFNetwork::ip_addr_ntoa(address_str, sizeof(address_str), const_cast<ip_addr_t *>(peer_address));
-        TFNetwork::logfln("disconnected peer_address=%s port=%u reason=%s error_number=%d",
-                          address_str,
-                          port,
+        TFNetwork::logfln("disconnected connection_id=%" PRIu64 " peer_address=%s port=%u reason=%s error_number=%d",
+                          connection_id, address_str, port,
                           get_tf_modbus_tcp_server_client_disconnect_reason_name(reason),
                           error_number);
     },
-    [base_address, register_data, register_count](uint8_t unit_id, TFModbusTCPFunctionCode function_code, uint16_t start_address, uint16_t data_count, void *data_values) {
-        if (unit_id != 1) {
+    [base_address, register_data, register_count](uint64_t connection_id, uint8_t unit_id, TFModbusTCPFunctionCode function_code, uint16_t start_address, uint16_t data_count, void *data_values) {
+        if (unit_id == 1 && start_address != 40000) {
+            return TFModbusTCPExceptionCode::IllegalFunction;
+        }
+
+        if (unit_id == 2) {
             return TFModbusTCPExceptionCode::GatewayPathUnvailable;
         }
 
@@ -255,7 +260,8 @@ int main()
             return TFModbusTCPExceptionCode::IllegalFunction;
         }
 
-        TFNetwork::logfln("read_holding_registers unit_id=%u start_address=%u data_count=%u data_values=...", unit_id, start_address, data_count);
+        TFNetwork::logfln("read_holding_registers connection_id=%" PRIu64 " unit_id=%u start_address=%u data_count=%u data_values=...",
+                          connection_id, unit_id, start_address, data_count);
 
         if (start_address < base_address) {
             return TFModbusTCPExceptionCode::IllegalDataAddress;
@@ -272,12 +278,16 @@ int main()
         return TFModbusTCPExceptionCode::Success;
     });
 
-    while (running) {
-        server.tick();
-        usleep(100);
-    }
+    if (started) {
+        while (running) {
+            server.tick();
+            usleep(100);
+        }
 
-    server.stop();
+        TFNetwork::logfln("stop...");
+        server.stop();
+        server.tick();
+    }
 
     return 0;
 }
