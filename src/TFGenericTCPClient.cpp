@@ -488,18 +488,6 @@ bool TFGenericTCPClient::send(const uint8_t *buffer, size_t length)
         return false;
     }
 
-    if (length > 0 && transfer_hook_head != nullptr) {
-        TFGenericTCPClientTransferHook *hook = transfer_hook_head;
-
-        while (hook != nullptr) {
-            TFGenericTCPClientTransferHook *next = hook->next;
-
-            hook->callback(TFGenericTCPClientTransferDirection::Send, buffer, length);
-
-            hook = next;
-        }
-    }
-
     size_t offset = 0;
     size_t tries_remaining = TF_GENERIC_TCP_CLIENT_MAX_SEND_TRIES;
     bool success = true;
@@ -539,6 +527,18 @@ bool TFGenericTCPClient::send(const uint8_t *buffer, size_t length)
 
             success = false;
             break;
+        }
+
+        if (transfer_hook_head != nullptr) {
+            TFGenericTCPClientTransferHook *hook = transfer_hook_head;
+
+            while (hook != nullptr) {
+                TFGenericTCPClientTransferHook *next = hook->next;
+
+                hook->callback(TFGenericTCPClientTransferDirection::Send, buffer + offset, length - offset);
+
+                hook = next;
+            }
         }
 
         offset += result;
