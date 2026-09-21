@@ -4,5 +4,6 @@ $COMPILE ../src/TFGenericTCPClient.cpp ../src/TFModbusTCPClient.cpp ../src/TFMod
 $COMPILE ../src/TFGenericTCPClient.cpp ../src/TFModbusTCPClient.cpp ../src/TFModbusTCPCommon.cpp test_common.cpp test_client_simple.cpp -o test_client_simple
 $COMPILE ../src/TFGenericTCPClient.cpp ../src/TFModbusTCPClient.cpp ../src/TFModbusTCPCommon.cpp ../src/TFGenericTCPClientPool.cpp ../src/TFModbusTCPClientPool.cpp test_common.cpp test_pool.cpp -o test_pool
 $COMPILE ../src/TFGenericTCPClient.cpp ../src/TFModbusTCPClient.cpp ../src/TFModbusTCPCommon.cpp ../src/TFGenericTCPClientPool.cpp ../src/TFModbusTCPClientPool.cpp test_common.cpp test_pool_simple.cpp -o test_pool_simple
+$COMPILE ../src/TFGenericTCPClient.cpp ../src/TFModbusTCPClient.cpp ../src/TFModbusTCPCommon.cpp ../src/TFGenericTCPClientPool.cpp ../src/TFModbusTCPClientPool.cpp test_common.cpp test_pool_abort.cpp -o test_pool_abort
 $COMPILE ../src/TFModbusTCPCommon.cpp ../src/TFModbusTCPServer.cpp test_common.cpp test_server.cpp -o test_server
 $COMPILE ../src/TFModbusTCPCommon.cpp ../src/TFModbusTCPServer.cpp test_common.cpp test_sun_spec.cpp -o test_sun_spec

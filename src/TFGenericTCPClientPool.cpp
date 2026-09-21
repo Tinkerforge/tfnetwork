@@ -353,7 +353,7 @@ void TFGenericTCPClientPool::release(size_t slot_index, size_t share_index, TFGe
     TFGenericTCPClientPoolShareLevel share_level = slot->share_count == 0 ? TFGenericTCPClientPoolShareLevel::Primary : TFGenericTCPClientPoolShareLevel::Secondary;
 
     if (connect_callback) { // The connect callback is not optional, but it is cleared after the connection is estabilshed
-        connect_callback(TFGenericTCPClientConnectResult::AbortRequested, -1, share->shared_client, share_level);
+        connect_callback(TFGenericTCPClientConnectResult::AbortRequested, -1, nullptr, share_level);
     }
 
     if (disconnect_callback) { // The disconnect callback is not optional, but it is not set until the connection is estabilshed
