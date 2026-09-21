@@ -392,7 +392,7 @@ bool TFModbusTCPClient::recv_hook()
 
     check_pending_transaction_timeout();
 
-    size_t pending_response_header_missing = sizeof(TFModbusTCPHeader) - pending_response_header_used;
+    size_t pending_response_header_missing = sizeof(pending_response.header) - pending_response_header_used;
 
     if (pending_response_header_missing > 0) {
         ssize_t result = recv(pending_response.header.bytes + pending_response_header_used, pending_response_header_missing);
