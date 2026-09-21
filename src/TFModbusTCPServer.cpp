@@ -749,7 +749,7 @@ void TFModbusTCPServer::tick()
                 }
 
                 exception_code = request_callback(client->connection_id,
-                                                      client->pending_request.header.unit_id,
+                                                  client->pending_request.header.unit_id,
                                                   TFModbusTCPFunctionCode::WriteMultipleRegisters,
                                                   ntohs(client->pending_request.payload.start_address),
                                                   1,
