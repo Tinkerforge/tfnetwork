@@ -147,10 +147,17 @@ void TFModbusTCPClient::transact(uint8_t unit_id,
         return;
     }
 
+    size_t end_address = start_address + data_count - 1;
+
     switch (function_code) {
     case TFModbusTCPFunctionCode::ReadCoils:
         if (data_count < TF_MODBUS_TCP_MIN_READ_COIL_COUNT || data_count > TF_MODBUS_TCP_MAX_READ_COIL_COUNT) {
             callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Data count is out-of-range");
+            return;
+        }
+
+        if (end_address > TF_MODBUS_TCP_MAX_END_ADDRESS) {
+            callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Start address plus data count is out-of-range");
             return;
         }
 
@@ -162,6 +169,11 @@ void TFModbusTCPClient::transact(uint8_t unit_id,
             return;
         }
 
+        if (end_address > TF_MODBUS_TCP_MAX_END_ADDRESS) {
+            callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Start address plus data count is out-of-range");
+            return;
+        }
+
         break;
 
     case TFModbusTCPFunctionCode::ReadHoldingRegisters:
@@ -170,11 +182,21 @@ void TFModbusTCPClient::transact(uint8_t unit_id,
             return;
         }
 
+        if (end_address > TF_MODBUS_TCP_MAX_END_ADDRESS) {
+            callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Start address plus data count is out-of-range");
+            return;
+        }
+
         break;
 
     case TFModbusTCPFunctionCode::ReadInputRegisters:
         if (data_count < TF_MODBUS_TCP_MIN_READ_REGISTER_COUNT || data_count > TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT) {
             callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Data count is out-of-range");
+            return;
+        }
+
+        if (end_address > TF_MODBUS_TCP_MAX_END_ADDRESS) {
+            callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Start address plus data count is out-of-range");
             return;
         }
 
@@ -207,6 +229,11 @@ void TFModbusTCPClient::transact(uint8_t unit_id,
             return;
         }
 
+        if (end_address > TF_MODBUS_TCP_MAX_END_ADDRESS) {
+            callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Start address plus data count is out-of-range");
+            return;
+        }
+
         if ((data_count % 8) != 0 &&
             (static_cast<uint8_t *>(buffer)[(data_count + 7) / 8 - 1] | ((1u << (data_count % 8)) - 1)) != ((1u << (data_count % 8)) - 1)) {
             callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Data value is out-of-range");
@@ -218,6 +245,11 @@ void TFModbusTCPClient::transact(uint8_t unit_id,
     case TFModbusTCPFunctionCode::WriteMultipleRegisters:
         if (data_count < TF_MODBUS_TCP_MIN_WRITE_REGISTER_COUNT || data_count > TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT) {
             callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Data count is out-of-range");
+            return;
+        }
+
+        if (end_address > TF_MODBUS_TCP_MAX_END_ADDRESS) {
+            callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Start address plus data count is out-of-range");
             return;
         }
 

@@ -617,11 +617,16 @@ void TFModbusTCPServer::tick()
                     continue;
                 }
 
+                uint16_t start_address = ntohs(client->pending_request.payload.start_address);
                 uint16_t data_count = ntohs(client->pending_request.payload.data_count);
+                size_t end_address = start_address + data_count - 1;
 
                 if (data_count < TF_MODBUS_TCP_MIN_READ_COIL_COUNT
                  || data_count > TF_MODBUS_TCP_MAX_READ_COIL_COUNT) {
                     exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
+                }
+                else if (end_address > TF_MODBUS_TCP_MAX_END_ADDRESS) {
+                    exception_code = TFModbusTCPExceptionCode::IllegalDataAddress;
                 }
                 else {
                     client->response.payload.byte_count  = (data_count + 7) / 8;
@@ -632,7 +637,7 @@ void TFModbusTCPServer::tick()
                     exception_code = request_callback(client->connection_id,
                                                       client->pending_request.header.unit_id,
                                                       static_cast<TFModbusTCPFunctionCode>(client->pending_request.payload.function_code),
-                                                      ntohs(client->pending_request.payload.start_address),
+                                                      start_address,
                                                       data_count,
                                                       client->response.payload.coil_values);
 
@@ -659,11 +664,16 @@ void TFModbusTCPServer::tick()
                     continue;
                 }
 
+                uint16_t start_address = ntohs(client->pending_request.payload.start_address);
                 uint16_t data_count = ntohs(client->pending_request.payload.data_count);
+                size_t end_address = start_address + data_count - 1;
 
                 if (data_count < TF_MODBUS_TCP_MIN_READ_REGISTER_COUNT
                  || data_count > TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT) {
                     exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
+                }
+                else if (end_address > TF_MODBUS_TCP_MAX_END_ADDRESS) {
+                    exception_code = TFModbusTCPExceptionCode::IllegalDataAddress;
                 }
                 else {
                     client->response.payload.byte_count  = data_count * 2;
@@ -674,7 +684,7 @@ void TFModbusTCPServer::tick()
                     exception_code = request_callback(client->connection_id,
                                                       client->pending_request.header.unit_id,
                                                       static_cast<TFModbusTCPFunctionCode>(client->pending_request.payload.function_code),
-                                                      ntohs(client->pending_request.payload.start_address),
+                                                      start_address,
                                                       data_count,
                                                       client->response.payload.register_values);
 
@@ -797,21 +807,29 @@ void TFModbusTCPServer::tick()
                         continue;
                     }
 
-                    client->response.header.frame_length   = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                                           + offsetof(TFModbusTCPResponsePayload, or_mask);
-                    client->response.payload.start_address = client->pending_request.payload.start_address;
-                    client->response.payload.data_count    = client->pending_request.payload.data_count;
+                    uint16_t start_address = ntohs(client->pending_request.payload.start_address);
+                    size_t end_address = start_address + data_count - 1;
 
-                    if ((data_count % 8) != 0) {
-                        client->pending_request.payload.coil_values[client->pending_request.payload.byte_count - 1] &= (1u << (data_count % 8)) - 1;
+                    if (end_address > TF_MODBUS_TCP_MAX_END_ADDRESS) {
+                        exception_code = TFModbusTCPExceptionCode::IllegalDataAddress;
                     }
+                    else {
+                        client->response.header.frame_length   = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
+                                                               + offsetof(TFModbusTCPResponsePayload, or_mask);
+                        client->response.payload.start_address = client->pending_request.payload.start_address;
+                        client->response.payload.data_count    = client->pending_request.payload.data_count;
 
-                    exception_code = request_callback(client->connection_id,
-                                                      client->pending_request.header.unit_id,
-                                                      static_cast<TFModbusTCPFunctionCode>(client->pending_request.payload.function_code),
-                                                      ntohs(client->pending_request.payload.start_address),
-                                                      data_count,
-                                                      client->pending_request.payload.coil_values);
+                        if ((data_count % 8) != 0) {
+                            client->pending_request.payload.coil_values[client->pending_request.payload.byte_count - 1] &= (1u << (data_count % 8)) - 1;
+                        }
+
+                        exception_code = request_callback(client->connection_id,
+                                                          client->pending_request.header.unit_id,
+                                                          static_cast<TFModbusTCPFunctionCode>(client->pending_request.payload.function_code),
+                                                          start_address,
+                                                          data_count,
+                                                          client->pending_request.payload.coil_values);
+                    }
                 }
             }
 
@@ -853,23 +871,31 @@ void TFModbusTCPServer::tick()
                         continue;
                     }
 
-                    client->response.header.frame_length   = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                                           + offsetof(TFModbusTCPResponsePayload, or_mask);
-                    client->response.payload.start_address = client->pending_request.payload.start_address;
-                    client->response.payload.data_count    = client->pending_request.payload.data_count;
+                    uint16_t start_address = ntohs(client->pending_request.payload.start_address);
+                    size_t end_address = start_address + data_count - 1;
 
-                    if (register_byte_order == TFModbusTCPByteOrder::Host) {
-                        for (size_t i = 0; i < data_count; ++i) {
-                            client->pending_request.payload.register_values[i] = ntohs(client->pending_request.payload.register_values[i]);
-                        }
+                    if (end_address > TF_MODBUS_TCP_MAX_END_ADDRESS) {
+                        exception_code = TFModbusTCPExceptionCode::IllegalDataAddress;
                     }
+                    else {
+                        client->response.header.frame_length   = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
+                                                               + offsetof(TFModbusTCPResponsePayload, or_mask);
+                        client->response.payload.start_address = client->pending_request.payload.start_address;
+                        client->response.payload.data_count    = client->pending_request.payload.data_count;
 
-                    exception_code = request_callback(client->connection_id,
-                                                      client->pending_request.header.unit_id,
-                                                      static_cast<TFModbusTCPFunctionCode>(client->pending_request.payload.function_code),
-                                                      ntohs(client->pending_request.payload.start_address),
-                                                      data_count,
-                                                      client->pending_request.payload.register_values);
+                        if (register_byte_order == TFModbusTCPByteOrder::Host) {
+                            for (size_t i = 0; i < data_count; ++i) {
+                                client->pending_request.payload.register_values[i] = ntohs(client->pending_request.payload.register_values[i]);
+                            }
+                        }
+
+                        exception_code = request_callback(client->connection_id,
+                                                          client->pending_request.header.unit_id,
+                                                          static_cast<TFModbusTCPFunctionCode>(client->pending_request.payload.function_code),
+                                                          start_address,
+                                                          data_count,
+                                                          client->pending_request.payload.register_values);
+                    }
                 }
             }
 
