@@ -56,8 +56,8 @@ const char *get_tf_modbus_tcp_client_transaction_result_name(TFModbusTCPClientTr
     case TFModbusTCPClientTransactionResult::ModbusMemoryParityError:
         return "ModbusMemoryParityError";
 
-    case TFModbusTCPClientTransactionResult::ModbusGatewayPathUnvailable:
-        return "ModbusGatewayPathUnvailable";
+    case TFModbusTCPClientTransactionResult::ModbusGatewayPathUnavailable:
+        return "ModbusGatewayPathUnavailable";
 
     case TFModbusTCPClientTransactionResult::ModbusGatewayTargetDeviceFailedToRespond:
         return "ModbusGatewayTargetDeviceFailedToRespond";

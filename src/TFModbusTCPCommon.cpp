@@ -139,8 +139,8 @@ const char *get_tf_modbus_tcp_exception_code_name(TFModbusTCPExceptionCode excep
     case TFModbusTCPExceptionCode::MemoryParityError:
         return "MemoryParityError";
 
-    case TFModbusTCPExceptionCode::GatewayPathUnvailable:
-        return "GatewayPathUnvailable";
+    case TFModbusTCPExceptionCode::GatewayPathUnavailable:
+        return "GatewayPathUnavailable";
 
     case TFModbusTCPExceptionCode::GatewayTargetDeviceFailedToRespond:
         return "GatewayTargetDeviceFailedToRespond";

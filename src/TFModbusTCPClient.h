@@ -41,7 +41,7 @@ enum class TFModbusTCPClientTransactionResult
     ModbusAcknowledge                        = 0x05,
     ModbusServerDeviceBusy                   = 0x06,
     ModbusMemoryParityError                  = 0x08,
-    ModbusGatewayPathUnvailable              = 0x0A,
+    ModbusGatewayPathUnavailable             = 0x0A,
     ModbusGatewayTargetDeviceFailedToRespond = 0x0B,
 
     InvalidArgument = 256,

@@ -81,7 +81,7 @@ enum class TFModbusTCPExceptionCode : uint8_t
     Acknowledge                        = 0x05,
     ServerDeviceBusy                   = 0x06,
     MemoryParityError                  = 0x08,
-    GatewayPathUnvailable              = 0x0A,
+    GatewayPathUnavailable             = 0x0A,
     GatewayTargetDeviceFailedToRespond = 0x0B,
 };
 

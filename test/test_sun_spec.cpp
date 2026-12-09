@@ -278,7 +278,7 @@ int main()
     },
     [base_address, &register_values, register_count](uint64_t connection_id, uint8_t unit_id, TFModbusTCPFunctionCode function_code, uint16_t start_address, uint16_t data_count, void *data_values) {
         if (unit_id != 1) {
-            return TFModbusTCPExceptionCode::GatewayPathUnvailable;
+            return TFModbusTCPExceptionCode::GatewayPathUnavailable;
         }
 
         if (function_code == TFModbusTCPFunctionCode::ReadHoldingRegisters) {
