@@ -45,6 +45,10 @@ int main()
 
     uint16_t holding_register_values[UINT16_MAX] = {};
 
+    for (size_t i = 0; i < UINT16_MAX; ++i) {
+        holding_register_values[i] = i;
+    }
+
     TFNetwork::logfln("start...");
     bool started = server.start(&bind_address, 502,
     [](uint64_t connection_id, const ip_addr_t *peer_address, uint16_t port) {
