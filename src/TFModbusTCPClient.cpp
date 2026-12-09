@@ -121,6 +121,9 @@ const char *get_tf_modbus_tcp_client_transaction_result_name(TFModbusTCPClientTr
 
     case TFModbusTCPClientTransactionResult::ResponseShorterThanExpected:
         return "ResponseShorterThanExpected";
+
+    case TFModbusTCPClientTransactionResult::ResponseExceptionCodeUnknown:
+        return "ResponseExceptionCodeUnknown";
     }
 
     return "<Unknown>";
@@ -541,9 +544,26 @@ bool TFModbusTCPClient::recv_hook()
     if ((pending_response.payload.function_code & 0x80) != 0) {
         tf_network_debugfln("() error response (pending_response.payload.exception_code=0x%02x)", pending_response.payload.exception_code);
 
-        reset_pending_response();
-        finish_pending_transaction(static_cast<TFModbusTCPClientTransactionResult>(pending_response.payload.exception_code), nullptr);
-        return true;
+        switch (static_cast<TFModbusTCPExceptionCode>(pending_response.payload.exception_code)) {
+        case TFModbusTCPExceptionCode::IllegalFunction:
+        case TFModbusTCPExceptionCode::IllegalDataAddress:
+        case TFModbusTCPExceptionCode::IllegalDataValue:
+        case TFModbusTCPExceptionCode::ServerDeviceFailure:
+        case TFModbusTCPExceptionCode::Acknowledge:
+        case TFModbusTCPExceptionCode::ServerDeviceBusy:
+        case TFModbusTCPExceptionCode::MemoryParityError:
+        case TFModbusTCPExceptionCode::GatewayPathUnavailable:
+        case TFModbusTCPExceptionCode::GatewayTargetDeviceFailedToRespond:
+            reset_pending_response();
+            finish_pending_transaction(static_cast<TFModbusTCPClientTransactionResult>(pending_response.payload.exception_code), nullptr);
+            return true;
+
+        default:
+            snprintf(error_message, sizeof(error_message), "Unknown exception code 0x%02x", pending_response.payload.exception_code);
+            reset_pending_response();
+            finish_pending_transaction(TFModbusTCPClientTransactionResult::ResponseExceptionCodeUnknown, error_message);
+            return true;
+        }
     }
 
     size_t expected_payload_length;

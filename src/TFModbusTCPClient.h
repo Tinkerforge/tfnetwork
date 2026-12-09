@@ -64,6 +64,7 @@ enum class TFModbusTCPClientTransactionResult
     ResponseAndMaskMismatch,
     ResponseOrMaskMismatch,
     ResponseShorterThanExpected,
+    ResponseExceptionCodeUnknown,
 };
 
 const char *get_tf_modbus_tcp_client_transaction_result_name(TFModbusTCPClientTransactionResult result);
