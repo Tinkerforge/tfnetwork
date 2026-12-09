@@ -139,6 +139,11 @@ void TFModbusTCPClient::transact(uint8_t unit_id,
         return;
     }
 
+    if (buffer == nullptr) {
+        callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Data pointer is null");
+        return;
+    }
+
     switch (function_code) {
     case TFModbusTCPFunctionCode::ReadCoils:
         if (data_count < TF_MODBUS_TCP_MIN_READ_COIL_COUNT || data_count > TF_MODBUS_TCP_MAX_READ_COIL_COUNT) {
@@ -225,11 +230,6 @@ void TFModbusTCPClient::transact(uint8_t unit_id,
 
     default:
         callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Function code is out-of-range");
-        return;
-    }
-
-    if (buffer == nullptr) {
-        callback(TFModbusTCPClientTransactionResult::InvalidArgument, "Data pointer is null");
         return;
     }
 
