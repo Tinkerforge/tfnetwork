@@ -60,7 +60,7 @@ int main()
 
     uint16_t base_address = 40000;
 
-    uint16_t register_data[] = {
+    uint16_t register_values[] = {
         0x5375, 0x6E53, // Sun Spec ID
 
         // Common Model header
@@ -225,12 +225,41 @@ int main()
         UINT16_MAX, UINT16_MAX, // EvtVnd3
         UINT16_MAX, UINT16_MAX, // EvtVnd4
 
+        // Model 124 header
+        124, // ID
+        24, // L
+
+        0, // WChaMax
+        0, // WChaGra
+        0, // WDisChaGra
+        0, // StorCtl_Mod
+        0, // VAChaMax
+        0, // MinRsvPct
+        0, // ChaState
+        0, // StorAval
+        0, // InBatV
+        0, // ChaSt
+        0, // OutWRte
+        0, // InWRte
+        0, // InOutWRte_WinTms
+        0, // InOutWRte_RvrtTms
+        0, // InOutWRte_RmpTms
+        0, // ChaGriSet
+        (uint16_t)INT16_MIN, // WChaMax_SF
+        (uint16_t)INT16_MIN, // WChaDisChaGra_SF
+        (uint16_t)INT16_MIN, // VAChaMax_SF
+        (uint16_t)INT16_MIN, // MinRsvPct_SF
+        (uint16_t)INT16_MIN, // ChaState_SF
+        (uint16_t)INT16_MIN, // StorAval_SF
+        (uint16_t)INT16_MIN, // InBatV_SF
+        (uint16_t)-2, // InOutWRte_SF
+
         // End Model header
         UINT16_MAX,
         0
     };
 
-    uint16_t register_count = sizeof(register_data) / sizeof(register_data[0]);
+    uint16_t register_count = sizeof(register_values) / sizeof(register_values[0]);
 
     TFNetwork::logfln("start...");
     bool started = server.start(&bind_address, 502,
@@ -247,33 +276,62 @@ int main()
                           get_tf_modbus_tcp_server_client_disconnect_reason_name(reason),
                           error_number);
     },
-    [base_address, register_data, register_count](uint64_t connection_id, uint8_t unit_id, TFModbusTCPFunctionCode function_code, uint16_t start_address, uint16_t data_count, void *data_values) {
-        if (unit_id == 1 && start_address != 40000) {
-            return TFModbusTCPExceptionCode::IllegalFunction;
-        }
-
-        if (unit_id == 2) {
+    [base_address, &register_values, register_count](uint64_t connection_id, uint8_t unit_id, TFModbusTCPFunctionCode function_code, uint16_t start_address, uint16_t data_count, void *data_values) {
+        if (unit_id != 1) {
             return TFModbusTCPExceptionCode::GatewayPathUnvailable;
         }
 
-        if (function_code != TFModbusTCPFunctionCode::ReadHoldingRegisters) {
+        if (function_code == TFModbusTCPFunctionCode::ReadHoldingRegisters) {
+            TFNetwork::logfln("read_holding_registers connection_id=%" PRIu64 " unit_id=%u start_address=%u|0x%X data_count=%u data_values=...",
+                              connection_id, unit_id, start_address, start_address, data_count);
+
+            if (start_address < base_address) {
+                TFNetwork::logfln("  IllegalDataAddress");
+
+                return TFModbusTCPExceptionCode::IllegalDataAddress;
+            }
+
+            uint16_t address_offset = start_address - base_address;
+
+            if (address_offset + data_count > register_count) {
+                TFNetwork::logfln("  IllegalDataAddress");
+
+                return TFModbusTCPExceptionCode::IllegalDataAddress;
+            }
+
+            for (uint16_t i = 0; i < data_count; ++i) {
+                static_cast<uint16_t *>(data_values)[i] = register_values[start_address + i];
+
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, static_cast<uint16_t *>(data_values)[i]);
+            }
+        }
+        else if (function_code == TFModbusTCPFunctionCode::WriteMultipleRegisters) {
+            TFNetwork::logfln("write_multiple_registers connection_id=%" PRIu64 " unit_id=%u start_address=%u|0x%X data_count=%u data_values=...",
+                              connection_id, unit_id, start_address, start_address, data_count);
+
+            if (start_address < base_address) {
+                TFNetwork::logfln("  IllegalDataAddress");
+
+                return TFModbusTCPExceptionCode::IllegalDataAddress;
+            }
+
+            uint16_t address_offset = start_address - base_address;
+
+            if (address_offset + data_count > register_count) {
+                TFNetwork::logfln("  IllegalDataAddress");
+
+                return TFModbusTCPExceptionCode::IllegalDataAddress;
+            }
+
+            for (uint16_t i = 0; i < data_count; ++i) {
+                register_values[start_address + i] = static_cast<uint16_t *>(data_values)[i];
+
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, static_cast<uint16_t *>(data_values)[i]);
+            }
+        }
+        else {
             return TFModbusTCPExceptionCode::IllegalFunction;
         }
-
-        TFNetwork::logfln("read_holding_registers connection_id=%" PRIu64 " unit_id=%u start_address=%u data_count=%u data_values=...",
-                          connection_id, unit_id, start_address, data_count);
-
-        if (start_address < base_address) {
-            return TFModbusTCPExceptionCode::IllegalDataAddress;
-        }
-
-        uint16_t register_offset = start_address - base_address;
-
-        if (register_offset + data_count > register_count) {
-            return TFModbusTCPExceptionCode::IllegalDataAddress;
-        }
-
-        memcpy(data_values, &register_data[register_offset], data_count * 2);
 
         return TFModbusTCPExceptionCode::Success;
     });
