@@ -538,7 +538,7 @@ bool TFGenericTCPClient::send(const uint8_t *buffer, size_t length)
             while (hook != nullptr) {
                 TFGenericTCPClientTransferHook *next = hook->next;
 
-                hook->callback(TFGenericTCPClientTransferDirection::Send, buffer + buffer_send, length - buffer_send);
+                hook->callback(TFGenericTCPClientTransferDirection::Send, buffer + buffer_send, result);
 
                 hook = next;
             }
@@ -594,7 +594,7 @@ ssize_t TFGenericTCPClient::recv(uint8_t *buffer, size_t length)
         while (hook != nullptr) {
             TFGenericTCPClientTransferHook *next = hook->next;
 
-            hook->callback(TFGenericTCPClientTransferDirection::Receive, buffer, length);
+            hook->callback(TFGenericTCPClientTransferDirection::Receive, buffer, result);
 
             hook = next;
         }
