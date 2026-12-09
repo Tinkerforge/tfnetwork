@@ -488,9 +488,8 @@ bool TFGenericTCPClient::send(const uint8_t *buffer, size_t length)
         return false;
     }
 
-    size_t offset = 0;
+    size_t buffer_send = 0;
     size_t tries_remaining = TF_GENERIC_TCP_CLIENT_MAX_SEND_TRIES;
-    bool success = true;
     int saved_errno = 0;
 
 #if defined(TF_NETWORK_DEBUG_LOG) && TF_NETWORK_DEBUG_LOG > 1
@@ -498,26 +497,31 @@ bool TFGenericTCPClient::send(const uint8_t *buffer, size_t length)
     const char * const alphabet = "0123456789abcdef";
 #endif
 
-    while (tries_remaining > 0 && offset < length) {
+    while (buffer_send < length) {
+        if (tries_remaining == 0) {
+            saved_errno = EAGAIN;
+            break;
+        }
+
         --tries_remaining;
 
-        errno = 0; // clear errno, because it will be logged unconditionally
-        ssize_t result = ::send(socket_fd, buffer + offset, length - offset, MSG_NOSIGNAL);
-        saved_errno = errno;
+        ssize_t result = ::send(socket_fd, buffer + buffer_send, length - buffer_send, MSG_NOSIGNAL);
+
+        saved_errno = result < 0 ? errno : 0;
 
 #if defined(TF_NETWORK_DEBUG_LOG) && TF_NETWORK_DEBUG_LOG > 1
-        for (size_t i = 0; i < length - offset; ++i) {
-            uint8_t byte = buffer[offset + i];
+        for (size_t i = 0; i < length - buffer_send; ++i) {
+            uint8_t byte = buffer[buffer_send + i];
 
             buffer_str[i * 3    ] = alphabet[(byte >> 4) & 0x0f];
             buffer_str[i * 3 + 1] = alphabet[ byte       & 0x0f];
             buffer_str[i * 3 + 2] = ',';
         }
 
-        buffer_str[(length - offset - 1) * 3 + 2] = '\0';
+        buffer_str[(length - buffer_send - 1) * 3 + 2] = '\0';
 
-        tf_network_debugfln("(buffer=%p length=%zu) sent (tries_remaining=%zu offset=%zu length_remaining=%zu buffer=%s result=%zd errno=%d)",
-                            static_cast<const void *>(buffer), length, tries_remaining, offset, length - offset, buffer_str, result, saved_errno);
+        tf_network_debugfln("(buffer=%p length=%zu) sent (tries_remaining=%zu buffer_send=%zu length_remaining=%zu buffer=%s result=%zd errno=%d)",
+                            static_cast<const void *>(buffer), length, tries_remaining, buffer_send, length - buffer_send, buffer_str, result, saved_errno);
 #endif
 
         if (result < 0) {
@@ -525,7 +529,6 @@ bool TFGenericTCPClient::send(const uint8_t *buffer, size_t length)
                 continue;
             }
 
-            success = false;
             break;
         }
 
@@ -535,13 +538,13 @@ bool TFGenericTCPClient::send(const uint8_t *buffer, size_t length)
             while (hook != nullptr) {
                 TFGenericTCPClientTransferHook *next = hook->next;
 
-                hook->callback(TFGenericTCPClientTransferDirection::Send, buffer + offset, length - offset);
+                hook->callback(TFGenericTCPClientTransferDirection::Send, buffer + buffer_send, length - buffer_send);
 
                 hook = next;
             }
         }
 
-        offset += result;
+        buffer_send += result;
     }
 
 #if defined(TF_NETWORK_DEBUG_LOG) && TF_NETWORK_DEBUG_LOG > 1
@@ -549,14 +552,16 @@ bool TFGenericTCPClient::send(const uint8_t *buffer, size_t length)
 #endif
 
     errno = saved_errno;
-    return success;
+
+    return saved_errno == 0;
 }
 
 ssize_t TFGenericTCPClient::recv(uint8_t *buffer, size_t length)
 {
-    errno = 0; // clear errno, because it will be logged unconditionally
+    int saved_errno;
     ssize_t result = ::recv(socket_fd, buffer, length, 0);
-    int saved_errno = errno;
+
+    saved_errno = result < 0 ? errno : 0;
 
 #if defined(TF_NETWORK_DEBUG_LOG) && TF_NETWORK_DEBUG_LOG > 1
     if (result <= 0) {
@@ -596,6 +601,7 @@ ssize_t TFGenericTCPClient::recv(uint8_t *buffer, size_t length)
     }
 
     errno = saved_errno;
+
     return result;
 }
 

@@ -967,7 +967,12 @@ bool TFModbusTCPServer::send_response(TFModbusTCPServerClient *client)
     size_t buffer_send     = 0;
     size_t tries_remaining = TF_MODBUS_TCP_SERVER_MAX_SEND_TRIES;
 
-    while (tries_remaining > 0 && buffer_send < length) {
+    while (buffer_send < length) {
+        if (tries_remaining == 0) {
+            errno = EAGAIN;
+            return false;
+        }
+
         --tries_remaining;
 
         ssize_t result = send(client->socket_fd, buffer + buffer_send, length - buffer_send, MSG_NOSIGNAL);
