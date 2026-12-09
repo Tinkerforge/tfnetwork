@@ -66,8 +66,8 @@ int main()
         }
 
         if (function_code == TFModbusTCPFunctionCode::ReadCoils) {
-            TFNetwork::logfln("read_coils connection_id=%" PRIu64 " unit_id=%u start_address=%u data_count=%u data_values=...",
-                              connection_id, unit_id, start_address, data_count);
+            TFNetwork::logfln("read_coils connection_id=%" PRIu64 " unit_id=%u start_address=%u|0x%X data_count=%u data_values=...",
+                              connection_id, unit_id, start_address, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
                 if (((start_address + i) & 1) == 0) {
@@ -77,14 +77,14 @@ int main()
                     static_cast<uint8_t *>(data_values)[i / 8] |= static_cast<uint8_t>(1 << (i % 8));
                 }
 
-                TFNetwork::logfln("  %u: %u", i, (static_cast<uint8_t *>(data_values)[i / 8] >> (i % 8)) & 1);
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, (static_cast<uint8_t *>(data_values)[i / 8] >> (i % 8)) & 1);
             }
 
             return TFModbusTCPExceptionCode::Success;
         }
         else if (function_code == TFModbusTCPFunctionCode::ReadDiscreteInputs) {
-            TFNetwork::logfln("read_discrete_inputs connection_id=%" PRIu64 " unit_id=%u start_address=%u data_count=%u data_values=...",
-                              connection_id, unit_id, start_address, data_count);
+            TFNetwork::logfln("read_discrete_inputs connection_id=%" PRIu64 " unit_id=%u start_address=%u|0x%X data_count=%u data_values=...",
+                              connection_id, unit_id, start_address, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
                 if (((start_address + i) & 1) == 0) {
@@ -94,19 +94,19 @@ int main()
                     static_cast<uint8_t *>(data_values)[i / 8] |= static_cast<uint8_t>(1 << (i % 8));
                 }
 
-                TFNetwork::logfln("  %u: %u", i, (static_cast<uint8_t *>(data_values)[i / 8] >> (i % 8)) & 1);
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, (static_cast<uint8_t *>(data_values)[i / 8] >> (i % 8)) & 1);
             }
 
             return TFModbusTCPExceptionCode::Success;
         }
         else if (function_code == TFModbusTCPFunctionCode::ReadHoldingRegisters) {
-            TFNetwork::logfln("read_holding_registers connection_id=%" PRIu64 " unit_id=%u start_address=%u data_count=%u data_values=...",
-                              connection_id, unit_id, start_address, data_count);
+            TFNetwork::logfln("read_holding_registers connection_id=%" PRIu64 " unit_id=%u start_address=%u|0x%X data_count=%u data_values=...",
+                              connection_id, unit_id, start_address, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
                 static_cast<uint16_t *>(data_values)[i] = holding_register_values[start_address + i];
 
-                TFNetwork::logfln("  %u: %u", i, static_cast<uint16_t *>(data_values)[i]);
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, static_cast<uint16_t *>(data_values)[i]);
             }
 
             if (start_address == 5 && data_count == 1) {
@@ -121,42 +121,42 @@ int main()
             return TFModbusTCPExceptionCode::Success;
         }
         else if (function_code == TFModbusTCPFunctionCode::ReadInputRegisters) {
-            TFNetwork::logfln("read_input_registers connection_id=%" PRIu64 " unit_id=%u start_address=%u data_count=%u data_values=...",
-                              connection_id, unit_id, start_address, data_count);
+            TFNetwork::logfln("read_input_registers connection_id=%" PRIu64 " unit_id=%u start_address=%u|0x%X data_count=%u data_values=...",
+                              connection_id, unit_id, start_address, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
                 static_cast<uint16_t *>(data_values)[i] = start_address + i;
 
-                TFNetwork::logfln("  %u: %u", i, static_cast<uint16_t *>(data_values)[i]);
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, static_cast<uint16_t *>(data_values)[i]);
             }
 
             return TFModbusTCPExceptionCode::Success;
         }
         else if (function_code == TFModbusTCPFunctionCode::WriteMultipleCoils) {
-            TFNetwork::logfln("write_multiple_coils connection_id=%" PRIu64 " unit_id=%u start_address=%u data_count=%u data_values=...",
-                              connection_id, unit_id, start_address, data_count);
+            TFNetwork::logfln("write_multiple_coils connection_id=%" PRIu64 " unit_id=%u start_address=%u|0x%X data_count=%u data_values=...",
+                              connection_id, unit_id, start_address, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
-                TFNetwork::logfln("  %u: %u", i, (static_cast<uint8_t *>(data_values)[i / 8] >> (i % 8)) & 1);
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, (static_cast<uint8_t *>(data_values)[i / 8] >> (i % 8)) & 1);
             }
 
             return TFModbusTCPExceptionCode::Success;
         }
         else if (function_code == TFModbusTCPFunctionCode::WriteMultipleRegisters) {
-            TFNetwork::logfln("write_multiple_registers connection_id=%" PRIu64 " unit_id=%u start_address=%u data_count=%u data_values=...",
-                              connection_id, unit_id, start_address, data_count);
+            TFNetwork::logfln("write_multiple_registers connection_id=%" PRIu64 " unit_id=%u start_address=%u|0x%X data_count=%u data_values=...",
+                              connection_id, unit_id, start_address, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
                 holding_register_values[start_address + i] = static_cast<uint16_t *>(data_values)[i];
 
-                TFNetwork::logfln("  %u: %u", i, static_cast<uint16_t *>(data_values)[i]);
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, static_cast<uint16_t *>(data_values)[i]);
             }
 
             return TFModbusTCPExceptionCode::Success;
         }
         else if (function_code == TFModbusTCPFunctionCode::MaskWriteRegister) {
-            TFNetwork::logfln("mask_write_register connection_id=%" PRIu64 " unit_id=%u start_address=%u and_mask=%u or_mask=%u",
-                              connection_id, unit_id, start_address,
+            TFNetwork::logfln("mask_write_register connection_id=%" PRIu64 " unit_id=%u start_address=%u|0x%X and_mask=%u or_mask=%u",
+                              connection_id, unit_id, start_address, start_address,
                               static_cast<uint16_t *>(data_values)[0], static_cast<uint16_t *>(data_values)[1]);
 
             return TFModbusTCPExceptionCode::Success;
