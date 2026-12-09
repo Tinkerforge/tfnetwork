@@ -656,7 +656,10 @@ bool TFModbusTCPClient::recv_hook()
         if (pending_transaction->buffer != nullptr) {
             if (copy_coil_values) {
                 memcpy(pending_transaction->buffer, pending_response.payload.coil_values, pending_response.payload.byte_count);
-                static_cast<uint8_t *>(pending_transaction->buffer)[pending_response.payload.byte_count - 1] &= (1u << (pending_transaction->data_count % 8)) - 1;
+
+                if ((pending_transaction->data_count % 8) != 0) {
+                    static_cast<uint8_t *>(pending_transaction->buffer)[pending_response.payload.byte_count - 1] &= (1u << (pending_transaction->data_count % 8)) - 1;
+                }
             }
 
             if (copy_register_values) {

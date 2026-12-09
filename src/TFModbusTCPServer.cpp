@@ -636,7 +636,9 @@ void TFModbusTCPServer::tick()
                                                       data_count,
                                                       client->response.payload.coil_values);
 
-                    client->response.payload.coil_values[client->response.payload.byte_count - 1] &= (1u << (data_count % 8)) - 1;
+                    if ((data_count % 8) != 0) {
+                        client->response.payload.coil_values[client->response.payload.byte_count - 1] &= (1u << (data_count % 8)) - 1;
+                    }
                 }
             }
 
