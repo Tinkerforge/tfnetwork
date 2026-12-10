@@ -609,12 +609,11 @@ void TFModbusTCPServer::tick()
                                                + tf_network_endof(TFModbusTCPRequestPayload, data_count);
 
                 if (frame_length != expected_frame_length) {
-                    tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                    tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
                                         static_cast<void *>(client), frame_length, expected_frame_length);
 
-                    node = nullptr;
-                    disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
-                    continue;
+                    exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
+                    break;
                 }
 
                 uint16_t start_address = ntohs(client->pending_request.payload.start_address);
@@ -656,12 +655,11 @@ void TFModbusTCPServer::tick()
                                                + tf_network_endof(TFModbusTCPRequestPayload, data_count);
 
                 if (frame_length != expected_frame_length) {
-                    tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                    tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
                                         static_cast<void *>(client), frame_length, expected_frame_length);
 
-                    node = nullptr;
-                    disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
-                    continue;
+                    exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
+                    break;
                 }
 
                 uint16_t start_address = ntohs(client->pending_request.payload.start_address);
@@ -704,12 +702,11 @@ void TFModbusTCPServer::tick()
                                                + tf_network_endof(TFModbusTCPRequestPayload, data_value);
 
                 if (frame_length != expected_frame_length) {
-                    tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                    tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
                                         static_cast<void *>(client), frame_length, expected_frame_length);
 
-                    node = nullptr;
-                    disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
-                    continue;
+                    exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
+                    break;
                 }
 
                 uint16_t data_value = ntohs(client->pending_request.payload.data_value);
@@ -742,12 +739,11 @@ void TFModbusTCPServer::tick()
                                                + tf_network_endof(TFModbusTCPRequestPayload, data_value);
 
                 if (frame_length != expected_frame_length) {
-                    tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                    tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
                                         static_cast<void *>(client), frame_length, expected_frame_length);
 
-                    node = nullptr;
-                    disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
-                    continue;
+                    exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
+                    break;
                 }
 
                 client->response.header.frame_length   = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
@@ -778,12 +774,11 @@ void TFModbusTCPServer::tick()
                                           + TF_MODBUS_TCP_MIN_WRITE_COIL_BYTE_COUNT;
 
                 if (frame_length < min_frame_length) {
-                    tf_network_debugfln("() disconnecting client due to protocol error, frame length too short (client=%p frame_length=%u min_frame_length=%u)",
+                    tf_network_debugfln("() frame length too short (client=%p frame_length=%u min_frame_length=%u)",
                                         static_cast<void *>(client), frame_length, min_frame_length);
 
-                    node = nullptr;
-                    disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
-                    continue;
+                    exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
+                    break;
                 }
 
                 uint16_t data_count = ntohs(client->pending_request.payload.data_count);
@@ -799,12 +794,11 @@ void TFModbusTCPServer::tick()
                                                    + client->pending_request.payload.byte_count;
 
                     if (frame_length != expected_frame_length) {
-                        tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                        tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
                                             static_cast<void *>(client), frame_length, expected_frame_length);
 
-                        node = nullptr;
-                        disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
-                        continue;
+                        exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
+                        break;
                     }
 
                     uint16_t start_address = ntohs(client->pending_request.payload.start_address);
@@ -842,12 +836,11 @@ void TFModbusTCPServer::tick()
                                           + (TF_MODBUS_TCP_MIN_WRITE_REGISTER_COUNT * 2);
 
                 if (frame_length < min_frame_length) {
-                    tf_network_debugfln("() disconnecting client due to protocol error, frame length too short (client=%p frame_length=%u min_frame_length=%u)",
+                    tf_network_debugfln("() frame length too short (client=%p frame_length=%u min_frame_length=%u)",
                                         static_cast<void *>(client), frame_length, min_frame_length);
 
-                    node = nullptr;
-                    disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
-                    continue;
+                    exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
+                    break;
                 }
 
                 uint16_t data_count = ntohs(client->pending_request.payload.data_count);
@@ -863,12 +856,11 @@ void TFModbusTCPServer::tick()
                                                    + client->pending_request.payload.byte_count;
 
                     if (frame_length != expected_frame_length) {
-                        tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                        tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
                                             static_cast<void *>(client), frame_length, expected_frame_length);
 
-                        node = nullptr;
-                        disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
-                        continue;
+                        exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
+                        break;
                     }
 
                     uint16_t start_address = ntohs(client->pending_request.payload.start_address);
@@ -907,12 +899,11 @@ void TFModbusTCPServer::tick()
                                                + tf_network_endof(TFModbusTCPRequestPayload, or_mask);
 
                 if (frame_length != expected_frame_length) {
-                    tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
+                    tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
                                         static_cast<void *>(client), frame_length, expected_frame_length);
 
-                    node = nullptr;
-                    disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
-                    continue;
+                    exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
+                    break;
                 }
 
                 client->response.header.frame_length   = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
