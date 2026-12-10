@@ -459,12 +459,14 @@ bool TFModbusTCPClient::recv_hook()
         pending_response.header.frame_length   = ntohs(pending_response.header.frame_length);
 
         if (pending_response.header.protocol_id != 0) {
+            tf_network_debugfln("() protocol ID is unsupported (pending_response.header.protocol_id=%u)", pending_response.header.protocol_id);
+
             disconnect(TFGenericTCPClientDisconnectReason::ProtocolError, -1);
             return false;
         }
 
         if (pending_response.header.frame_length < TF_MODBUS_TCP_MIN_FRAME_LENGTH) {
-            tf_network_debugfln("() frame too short (pending_response.header.frame_length=%u min_frame_length=%u",
+            tf_network_debugfln("() frame too short (pending_response.header.frame_length=%u min_frame_length=%u)",
                                 pending_response.header.frame_length, TF_MODBUS_TCP_MIN_FRAME_LENGTH);
 
             snprintf(error_message, sizeof(error_message), "Actual frame length is %u, minimum is %u", pending_response.header.frame_length, TF_MODBUS_TCP_MIN_FRAME_LENGTH);
