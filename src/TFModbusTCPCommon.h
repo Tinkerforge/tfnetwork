@@ -20,6 +20,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <stddef.h>
 
 // specification
 #define TF_MODBUS_TCP_HEADER_LENGTH                       7u
@@ -46,6 +47,8 @@
 #define TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT            123u
 #define TF_MODBUS_TCP_MIN_DATA_BYTE_COUNT                 1u
 #define TF_MODBUS_TCP_MAX_DATA_BYTE_COUNT                 250u
+
+#define tf_network_endof(type, member) (offsetof(type, member) + sizeof(type::member))
 
 enum class TFModbusTCPByteOrder
 {

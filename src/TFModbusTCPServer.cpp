@@ -606,7 +606,7 @@ void TFModbusTCPServer::tick()
         case TFModbusTCPFunctionCode::ReadDiscreteInputs:
             {
                 uint16_t expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                               + offsetof(TFModbusTCPRequestPayload, byte_count);
+                                               + tf_network_endof(TFModbusTCPRequestPayload, data_count);
 
                 if (frame_length != expected_frame_length) {
                     tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
@@ -653,7 +653,7 @@ void TFModbusTCPServer::tick()
         case TFModbusTCPFunctionCode::ReadInputRegisters:
             {
                 uint16_t expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                               + offsetof(TFModbusTCPRequestPayload, byte_count);
+                                               + tf_network_endof(TFModbusTCPRequestPayload, data_count);
 
                 if (frame_length != expected_frame_length) {
                     tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
@@ -701,7 +701,7 @@ void TFModbusTCPServer::tick()
         case TFModbusTCPFunctionCode::WriteSingleCoil:
             {
                 uint16_t expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                               + offsetof(TFModbusTCPRequestPayload, byte_count);
+                                               + tf_network_endof(TFModbusTCPRequestPayload, data_value);
 
                 if (frame_length != expected_frame_length) {
                     tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
@@ -719,7 +719,7 @@ void TFModbusTCPServer::tick()
                 }
                 else {
                     client->response.header.frame_length   = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                                           + offsetof(TFModbusTCPResponsePayload, or_mask);
+                                                           + tf_network_endof(TFModbusTCPResponsePayload, data_value);
                     client->response.payload.start_address = client->pending_request.payload.start_address;
                     client->response.payload.data_value    = client->pending_request.payload.data_value;
 
@@ -739,7 +739,7 @@ void TFModbusTCPServer::tick()
         case TFModbusTCPFunctionCode::WriteSingleRegister:
             {
                 uint16_t expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                               + offsetof(TFModbusTCPRequestPayload, byte_count);
+                                               + tf_network_endof(TFModbusTCPRequestPayload, data_value);
 
                 if (frame_length != expected_frame_length) {
                     tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
@@ -751,7 +751,7 @@ void TFModbusTCPServer::tick()
                 }
 
                 client->response.header.frame_length   = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                                       + offsetof(TFModbusTCPResponsePayload, or_mask);
+                                                       + tf_network_endof(TFModbusTCPResponsePayload, data_value);
                 client->response.payload.start_address = client->pending_request.payload.start_address;
                 client->response.payload.data_value    = client->pending_request.payload.data_value;
 
@@ -815,7 +815,7 @@ void TFModbusTCPServer::tick()
                     }
                     else {
                         client->response.header.frame_length   = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                                               + offsetof(TFModbusTCPResponsePayload, or_mask);
+                                                               + tf_network_endof(TFModbusTCPResponsePayload, data_count);
                         client->response.payload.start_address = client->pending_request.payload.start_address;
                         client->response.payload.data_count    = client->pending_request.payload.data_count;
 
@@ -879,7 +879,7 @@ void TFModbusTCPServer::tick()
                     }
                     else {
                         client->response.header.frame_length   = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                                               + offsetof(TFModbusTCPResponsePayload, or_mask);
+                                                               + tf_network_endof(TFModbusTCPResponsePayload, data_count);
                         client->response.payload.start_address = client->pending_request.payload.start_address;
                         client->response.payload.data_count    = client->pending_request.payload.data_count;
 
@@ -904,7 +904,7 @@ void TFModbusTCPServer::tick()
         case TFModbusTCPFunctionCode::MaskWriteRegister:
             {
                 uint16_t expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                               + offsetof(TFModbusTCPRequestPayload, sentinel);
+                                               + tf_network_endof(TFModbusTCPRequestPayload, or_mask);
 
                 if (frame_length != expected_frame_length) {
                     tf_network_debugfln("() disconnecting client due to protocol error, frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
@@ -916,7 +916,7 @@ void TFModbusTCPServer::tick()
                 }
 
                 client->response.header.frame_length   = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                                       + offsetof(TFModbusTCPResponsePayload, sentinel);
+                                                       + tf_network_endof(TFModbusTCPResponsePayload, or_mask);
                 client->response.payload.start_address = client->pending_request.payload.start_address;
                 client->response.payload.and_mask      = client->pending_request.payload.and_mask;
                 client->response.payload.or_mask       = client->pending_request.payload.or_mask;
@@ -948,7 +948,7 @@ void TFModbusTCPServer::tick()
 
             if (exception_code != TFModbusTCPExceptionCode::Success) {
                 client->response.header.frame_length     = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
-                                                         + offsetof(TFModbusTCPResponsePayload, exception_sentinel);
+                                                         + tf_network_endof(TFModbusTCPResponsePayload, exception_code);
                 client->response.payload.function_code  |= 0x80;
                 client->response.payload.exception_code  = static_cast<uint8_t>(exception_code);
             }

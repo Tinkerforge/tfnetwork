@@ -346,12 +346,12 @@ void TFModbusTCPClient::tick_hook()
         case TFModbusTCPFunctionCode::ReadHoldingRegisters:
         case TFModbusTCPFunctionCode::ReadInputRegisters:
             request.payload.data_count = htons(pending_transaction->data_count);
-            payload_length             = offsetof(TFModbusTCPRequestPayload, byte_count);
+            payload_length             = tf_network_endof(TFModbusTCPRequestPayload, data_count);
             break;
 
         case TFModbusTCPFunctionCode::WriteSingleCoil:
             request.payload.data_value = htons(static_cast<uint8_t *>(pending_transaction->buffer)[0] != 0 ? 0xFF00 : 0x0000);
-            payload_length             = offsetof(TFModbusTCPRequestPayload, byte_count);
+            payload_length             = tf_network_endof(TFModbusTCPRequestPayload, data_value);
             break;
 
         case TFModbusTCPFunctionCode::WriteSingleRegister:
@@ -362,7 +362,7 @@ void TFModbusTCPClient::tick_hook()
                 request.payload.data_value = static_cast<uint16_t *>(pending_transaction->buffer)[0];
             }
 
-            payload_length = offsetof(TFModbusTCPRequestPayload, byte_count);
+            payload_length = tf_network_endof(TFModbusTCPRequestPayload, data_value);
             break;
 
         case TFModbusTCPFunctionCode::WriteMultipleCoils:
@@ -401,7 +401,7 @@ void TFModbusTCPClient::tick_hook()
                 request.payload.or_mask  = static_cast<uint16_t *>(pending_transaction->buffer)[1];
             }
 
-            payload_length = offsetof(TFModbusTCPRequestPayload, sentinel);
+            payload_length = tf_network_endof(TFModbusTCPRequestPayload, or_mask);
             break;
 
         default:
@@ -627,14 +627,14 @@ bool TFModbusTCPClient::recv_hook()
         break;
 
     case TFModbusTCPFunctionCode::WriteSingleCoil:
-        expected_payload_length = offsetof(TFModbusTCPResponsePayload, or_mask);
+        expected_payload_length = tf_network_endof(TFModbusTCPResponsePayload, data_value);
         check_start_address     = true;
         check_data_value        = true;
         expected_data_value     = static_cast<uint8_t *>(pending_transaction->buffer)[0] != 0 ? 0xFF00 : 0x0000;
         break;
 
     case TFModbusTCPFunctionCode::WriteSingleRegister:
-        expected_payload_length = offsetof(TFModbusTCPResponsePayload, or_mask);
+        expected_payload_length = tf_network_endof(TFModbusTCPResponsePayload, data_value);
         check_start_address     = true;
         check_data_value        = true;
 
@@ -649,13 +649,13 @@ bool TFModbusTCPClient::recv_hook()
 
     case TFModbusTCPFunctionCode::WriteMultipleCoils:
     case TFModbusTCPFunctionCode::WriteMultipleRegisters:
-        expected_payload_length = offsetof(TFModbusTCPResponsePayload, or_mask);
+        expected_payload_length = tf_network_endof(TFModbusTCPResponsePayload, data_count);
         check_start_address     = true;
         check_data_count        = true;
         break;
 
     case TFModbusTCPFunctionCode::MaskWriteRegister:
-        expected_payload_length = offsetof(TFModbusTCPResponsePayload, sentinel);
+        expected_payload_length = tf_network_endof(TFModbusTCPResponsePayload, or_mask);
         check_start_address     = true;
         check_and_mask          = true;
         check_or_mask           = true;
