@@ -546,7 +546,7 @@ bool TFModbusTCPClient::recv_hook()
 
     if (pending_transaction_id != pending_response.header.transaction_id) {
         tf_network_debugfln("() transaction ID mismatch (pending_response.header.transaction_id=%u pending_transaction_id=%u)",
-                            pending_transaction_id, pending_response.header.transaction_id);
+                            pending_response.header.transaction_id, pending_transaction_id);
 
         reset_pending_response();
         return true;
