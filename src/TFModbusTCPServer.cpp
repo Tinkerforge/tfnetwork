@@ -323,6 +323,22 @@ void TFModbusTCPServer::tick()
             return;
         }
 
+        int flags = fcntl(socket_fd, F_GETFL, 0);
+
+        if (flags < 0) {
+            tf_network_debugfln("() fcntl(F_GETFL) for accepted socket failed: %s (%d)", strerror(errno), errno);
+            shutdown(socket_fd, SHUT_RDWR);
+            close(socket_fd);
+            return;
+        }
+
+        if (fcntl(socket_fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+            tf_network_debugfln("() fcntl(F_SETFL) for accepted socket failed: %s (%d)", strerror(errno), errno);
+            shutdown(socket_fd, SHUT_RDWR);
+            close(socket_fd);
+            return;
+        }
+
         uint64_t connection_id = this->next_connection_id++;
 
         ip_addr_t peer_address{};
