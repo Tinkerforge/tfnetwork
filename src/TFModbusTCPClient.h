@@ -63,7 +63,7 @@ enum class TFModbusTCPClientTransactionResult
     ResponseDataCountMismatch,
     ResponseAndMaskMismatch,
     ResponseOrMaskMismatch,
-    ResponseShorterThanExpected,
+    ResponseFrameShorterThanExpected,
     ResponseExceptionCodeUnknown,
 };
 

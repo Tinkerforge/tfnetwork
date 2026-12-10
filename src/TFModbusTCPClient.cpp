@@ -119,8 +119,8 @@ const char *get_tf_modbus_tcp_client_transaction_result_name(TFModbusTCPClientTr
     case TFModbusTCPClientTransactionResult::ResponseOrMaskMismatch:
         return "ResponseOrMaskMismatch";
 
-    case TFModbusTCPClientTransactionResult::ResponseShorterThanExpected:
-        return "ResponseShorterThanExpected";
+    case TFModbusTCPClientTransactionResult::ResponseFrameShorterThanExpected:
+        return "ResponseFrameShorterThanExpected";
 
     case TFModbusTCPClientTransactionResult::ResponseExceptionCodeUnknown:
         return "ResponseExceptionCodeUnknown";
@@ -463,21 +463,21 @@ bool TFModbusTCPClient::recv_hook()
             return false;
         }
 
-        if (pending_response.header.frame_length < TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH) {
-            tf_network_debugfln("() frame too short (pending_response.header.frame_length=%u frame_in_header_length=%u",
-                                pending_response.header.frame_length, TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH);
+        if (pending_response.header.frame_length < TF_MODBUS_TCP_MIN_FRAME_LENGTH) {
+            tf_network_debugfln("() frame too short (pending_response.header.frame_length=%u min_frame_length=%u",
+                                pending_response.header.frame_length, TF_MODBUS_TCP_MIN_FRAME_LENGTH);
 
-            snprintf(error_message, sizeof(error_message), "Actual frame length is %u, absolute minimum is %u", pending_response.header.frame_length, TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH);
+            snprintf(error_message, sizeof(error_message), "Actual frame length is %u, minimum is %u", pending_response.header.frame_length, TF_MODBUS_TCP_MIN_FRAME_LENGTH);
             finish_pending_transaction(pending_response.header.transaction_id, TFModbusTCPClientTransactionResult::ResponseFrameShorterThanMinimum, error_message);
             disconnect(TFGenericTCPClientDisconnectReason::ProtocolError, -1);
             return false;
         }
 
-        if (pending_response.header.frame_length > TF_MODBUS_TCP_MAX_RESPONSE_FRAME_LENGTH) {
-            tf_network_debugfln("() frame too long (pending_response.header.frame_length=%u max_response_frame_length=%u)",
-                                pending_response.header.frame_length, TF_MODBUS_TCP_MAX_RESPONSE_FRAME_LENGTH);
+        if (pending_response.header.frame_length > TF_MODBUS_TCP_MAX_FRAME_LENGTH) {
+            tf_network_debugfln("() frame too long (pending_response.header.frame_length=%u max_frame_length=%u)",
+                                pending_response.header.frame_length, TF_MODBUS_TCP_MAX_FRAME_LENGTH);
 
-            snprintf(error_message, sizeof(error_message), "Actual frame length is %u, protocol maximum is %u", pending_response.header.frame_length, TF_MODBUS_TCP_MAX_RESPONSE_FRAME_LENGTH);
+            snprintf(error_message, sizeof(error_message), "Actual frame length is %u, maximum is %u", pending_response.header.frame_length, TF_MODBUS_TCP_MAX_FRAME_LENGTH);
             finish_pending_transaction(pending_response.header.transaction_id, TFModbusTCPClientTransactionResult::ResponseFrameLongerThanMaximum, error_message);
             disconnect(TFGenericTCPClientDisconnectReason::ProtocolError, -1);
             return false;
@@ -514,7 +514,7 @@ bool TFModbusTCPClient::recv_hook()
 
     if (readable > 0
      && static_cast<size_t>(readable) < sizeof(TFModbusTCPHeader)
-     && pending_response_payload_used + readable <= TF_MODBUS_TCP_MAX_RESPONSE_PAYLOAD_LENGTH) {
+     && pending_response_payload_used + readable <= TF_MODBUS_TCP_MAX_PAYLOAD_LENGTH) {
         ssize_t result = receive_response_payload(readable);
 
         if (result <= 0) {
@@ -527,11 +527,11 @@ bool TFModbusTCPClient::recv_hook()
         pending_response.header.frame_length += result;
     }
 
-    if (pending_response.header.frame_length < TF_MODBUS_TCP_MIN_RESPONSE_FRAME_LENGTH) {
-        tf_network_debugfln("() frame too short (pending_response.header.frame_length=%u min_response_frame_length=%u",
-                            pending_response.header.frame_length, TF_MODBUS_TCP_MIN_RESPONSE_FRAME_LENGTH);
+    if (pending_response.header.frame_length < TF_MODBUS_TCP_MIN_FRAME_LENGTH) {
+        tf_network_debugfln("() frame too short (pending_response.header.frame_length=%u min_frame_length=%u",
+                            pending_response.header.frame_length, TF_MODBUS_TCP_MIN_FRAME_LENGTH);
 
-        snprintf(error_message, sizeof(error_message), "Actual frame length is %u, protocol minimum is %u", pending_response.header.frame_length, TF_MODBUS_TCP_MIN_RESPONSE_FRAME_LENGTH);
+        snprintf(error_message, sizeof(error_message), "Actual frame length is %u, minimum is %u", pending_response.header.frame_length, TF_MODBUS_TCP_MIN_FRAME_LENGTH);
         finish_pending_transaction(pending_response.header.transaction_id, TFModbusTCPClientTransactionResult::ResponseFrameShorterThanMinimum, error_message);
         disconnect(TFGenericTCPClientDisconnectReason::ProtocolError, -1);
         return false;
@@ -574,7 +574,20 @@ bool TFModbusTCPClient::recv_hook()
     }
 
     if ((pending_response.payload.function_code & 0x80) != 0) {
-        tf_network_debugfln("() error response (pending_response.payload.exception_code=0x%02x)", pending_response.payload.exception_code);
+        uint16_t expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
+                                       + tf_network_endof(TFModbusTCPResponsePayload, exception_code);
+
+        if (pending_response.header.frame_length < expected_frame_length) {
+            tf_network_debugfln("() frame length shorter than expected (frame_length=%u expected_frame_length=%u)",
+                                pending_response.header.frame_length, expected_frame_length);
+
+            snprintf(error_message, sizeof(error_message), "Actual frame length is %u, expected is %u", pending_response.header.frame_length, expected_frame_length);
+            reset_pending_response();
+            finish_pending_transaction(TFModbusTCPClientTransactionResult::ResponseFrameShorterThanExpected, error_message);
+            return true;
+        }
+
+        tf_network_debugfln("() exception response (pending_response.payload.exception_code=0x%02x)", pending_response.payload.exception_code);
 
         switch (static_cast<TFModbusTCPExceptionCode>(pending_response.payload.exception_code)) {
         case TFModbusTCPExceptionCode::IllegalFunction:
@@ -598,7 +611,7 @@ bool TFModbusTCPClient::recv_hook()
         }
     }
 
-    size_t expected_payload_length;
+    uint16_t expected_frame_length;
     uint8_t expected_byte_count = 0;
     bool copy_coil_values       = false;
     bool copy_register_values   = false;
@@ -614,29 +627,35 @@ bool TFModbusTCPClient::recv_hook()
     switch (static_cast<TFModbusTCPFunctionCode>(pending_response.payload.function_code)) {
     case TFModbusTCPFunctionCode::ReadCoils:
     case TFModbusTCPFunctionCode::ReadDiscreteInputs:
-        expected_byte_count     = (pending_transaction->data_count + 7) / 8;
-        expected_payload_length = offsetof(TFModbusTCPResponsePayload, coil_values) + expected_byte_count;
-        copy_coil_values        = true;
+        expected_byte_count   = (pending_transaction->data_count + 7) / 8;
+        expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
+                              + offsetof(TFModbusTCPResponsePayload, coil_values)
+                              + expected_byte_count;
+        copy_coil_values      = true;
         break;
 
     case TFModbusTCPFunctionCode::ReadHoldingRegisters:
     case TFModbusTCPFunctionCode::ReadInputRegisters:
-        expected_byte_count     = pending_transaction->data_count * 2;
-        expected_payload_length = offsetof(TFModbusTCPResponsePayload, register_values) + expected_byte_count;
-        copy_register_values    = true;
+        expected_byte_count   = pending_transaction->data_count * 2;
+        expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
+                              + offsetof(TFModbusTCPResponsePayload, register_values)
+                              + expected_byte_count;
+        copy_register_values  = true;
         break;
 
     case TFModbusTCPFunctionCode::WriteSingleCoil:
-        expected_payload_length = tf_network_endof(TFModbusTCPResponsePayload, data_value);
-        check_start_address     = true;
-        check_data_value        = true;
-        expected_data_value     = static_cast<uint8_t *>(pending_transaction->buffer)[0] != 0 ? 0xFF00 : 0x0000;
+        expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
+                              + tf_network_endof(TFModbusTCPResponsePayload, data_value);
+        check_start_address   = true;
+        check_data_value      = true;
+        expected_data_value   = static_cast<uint8_t *>(pending_transaction->buffer)[0] != 0 ? 0xFF00 : 0x0000;
         break;
 
     case TFModbusTCPFunctionCode::WriteSingleRegister:
-        expected_payload_length = tf_network_endof(TFModbusTCPResponsePayload, data_value);
-        check_start_address     = true;
-        check_data_value        = true;
+        expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
+                              + tf_network_endof(TFModbusTCPResponsePayload, data_value);
+        check_start_address   = true;
+        check_data_value      = true;
 
         if (register_byte_order == TFModbusTCPByteOrder::Host) {
             expected_data_value = static_cast<uint16_t *>(pending_transaction->buffer)[0];
@@ -649,16 +668,18 @@ bool TFModbusTCPClient::recv_hook()
 
     case TFModbusTCPFunctionCode::WriteMultipleCoils:
     case TFModbusTCPFunctionCode::WriteMultipleRegisters:
-        expected_payload_length = tf_network_endof(TFModbusTCPResponsePayload, data_count);
-        check_start_address     = true;
-        check_data_count        = true;
+        expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
+                              + tf_network_endof(TFModbusTCPResponsePayload, data_count);
+        check_start_address   = true;
+        check_data_count      = true;
         break;
 
     case TFModbusTCPFunctionCode::MaskWriteRegister:
-        expected_payload_length = tf_network_endof(TFModbusTCPResponsePayload, or_mask);
-        check_start_address     = true;
-        check_and_mask          = true;
-        check_or_mask           = true;
+        expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
+                              + tf_network_endof(TFModbusTCPResponsePayload, or_mask);
+        check_start_address   = true;
+        check_and_mask        = true;
+        check_or_mask         = true;
 
         if (register_byte_order == TFModbusTCPByteOrder::Host) {
             expected_and_mask = static_cast<uint16_t *>(pending_transaction->buffer)[0];
@@ -678,20 +699,20 @@ bool TFModbusTCPClient::recv_hook()
         return true;
     }
 
-    if (pending_response_payload_used < expected_payload_length) {
-        tf_network_debugfln("() payload too short (pending_response_payload_used=%zu expected_payload_length=%zu)",
-                            pending_response_payload_used, expected_payload_length);
+    if (pending_response.header.frame_length < expected_frame_length) {
+        tf_network_debugfln("() frame length shorter than expected (frame_length=%u expected_frame_length=%u)",
+                            pending_response.header.frame_length, expected_frame_length);
 
-        snprintf(error_message, sizeof(error_message), "Actual length is %zu, expected is %zu", pending_response_payload_used, expected_payload_length);
+        snprintf(error_message, sizeof(error_message), "Actual frame length is %u, expected is %u", pending_response.header.frame_length, expected_frame_length);
         reset_pending_response();
-        finish_pending_transaction(TFModbusTCPClientTransactionResult::ResponseShorterThanExpected, error_message);
+        finish_pending_transaction(TFModbusTCPClientTransactionResult::ResponseFrameShorterThanExpected, error_message);
         return true;
     }
 
-    if (pending_response_payload_used > expected_payload_length) {
+    if (pending_response.header.frame_length > expected_frame_length) {
         // Intentionally accept too long responses
-        tf_network_debugfln("() accepting excess payload length (excess_payload_length=%zu)",
-                            pending_response_payload_used - expected_payload_length);
+        tf_network_debugfln("() accepting excess frame length (excess_frame_length=%u)",
+                            pending_response.header.frame_length - expected_frame_length);
     }
 
     if (expected_byte_count > 0) {

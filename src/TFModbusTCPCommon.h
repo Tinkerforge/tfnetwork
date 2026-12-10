@@ -23,28 +23,29 @@
 #include <stddef.h>
 
 // specification
-#define TF_MODBUS_TCP_HEADER_LENGTH                       7u
-#define TF_MODBUS_TCP_MIN_REQUEST_FRAME_LENGTH            6u
-#define TF_MODBUS_TCP_MAX_REQUEST_FRAME_LENGTH            253u
-#define TF_MODBUS_TCP_MIN_RESPONSE_FRAME_LENGTH           3u
-#define TF_MODBUS_TCP_MAX_RESPONSE_FRAME_LENGTH           253u
-#define TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH              1u
-#define TF_MODBUS_TCP_RESPONSE_PAYLOAD_BEFORE_DATA_LENGTH 2u
-#define TF_MODBUS_TCP_MAX_REQUEST_PAYLOAD_LENGTH          (TF_MODBUS_TCP_MAX_REQUEST_FRAME_LENGTH - TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH)
-#define TF_MODBUS_TCP_MAX_RESPONSE_PAYLOAD_LENGTH         (TF_MODBUS_TCP_MAX_RESPONSE_FRAME_LENGTH - TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH)
+#define TF_MODBUS_TCP_HEADER_LENGTH /* MBAP */            7u
+#define TF_MODBUS_TCP_MIN_PAYLOAD_LENGTH /* PDU */        1u // function code is always present
+#define TF_MODBUS_TCP_MAX_PAYLOAD_LENGTH /* PDU */        253u
+#define TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH              1u // unit ID is the last byte of the header and the first byte of the frame at the same time
+#define TF_MODBUS_TCP_MIN_FRAME_LENGTH                    (TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH + TF_MODBUS_TCP_MIN_PAYLOAD_LENGTH)
+#define TF_MODBUS_TCP_MAX_FRAME_LENGTH                    (TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH + TF_MODBUS_TCP_MAX_PAYLOAD_LENGTH)
 #define TF_MODBUS_TCP_MAX_END_ADDRESS                     65535u
 #define TF_MODBUS_TCP_MIN_READ_COIL_COUNT                 1u
 #define TF_MODBUS_TCP_MAX_READ_COIL_COUNT                 2000u
-#define TF_MODBUS_TCP_MIN_READ_COIL_BYTE_COUNT            1u
+#define TF_MODBUS_TCP_MIN_READ_COIL_BYTE_COUNT            ((TF_MODBUS_TCP_MIN_READ_COIL_COUNT + 7u) / 8u)
 #define TF_MODBUS_TCP_MAX_READ_COIL_BYTE_COUNT            ((TF_MODBUS_TCP_MAX_READ_COIL_COUNT + 7u) / 8u)
 #define TF_MODBUS_TCP_MIN_WRITE_COIL_COUNT                1u
 #define TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT                1968u
-#define TF_MODBUS_TCP_MIN_WRITE_COIL_BYTE_COUNT           1u
+#define TF_MODBUS_TCP_MIN_WRITE_COIL_BYTE_COUNT           ((TF_MODBUS_TCP_MIN_WRITE_COIL_COUNT + 7u) / 8u)
 #define TF_MODBUS_TCP_MAX_WRITE_COIL_BYTE_COUNT           ((TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT + 7u) / 8u)
 #define TF_MODBUS_TCP_MIN_READ_REGISTER_COUNT             1u
 #define TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT             125u
+#define TF_MODBUS_TCP_MIN_READ_REGISTER_BYTE_COUNT        (TF_MODBUS_TCP_MIN_READ_REGISTER_COUNT * 2u)
+#define TF_MODBUS_TCP_MAX_READ_REGISTER_BYTE_COUNT        (TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT * 2u)
 #define TF_MODBUS_TCP_MIN_WRITE_REGISTER_COUNT            1u
 #define TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT            123u
+#define TF_MODBUS_TCP_MIN_WRITE_REGISTER_BYTE_COUNT       (TF_MODBUS_TCP_MIN_WRITE_REGISTER_COUNT * 2u)
+#define TF_MODBUS_TCP_MAX_WRITE_REGISTER_BYTE_COUNT       (TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT * 2u)
 #define TF_MODBUS_TCP_MIN_DATA_BYTE_COUNT                 1u
 #define TF_MODBUS_TCP_MAX_DATA_BYTE_COUNT                 250u
 
@@ -144,11 +145,10 @@ union TFModbusTCPRequestPayload
             struct [[gnu::packed]] {
                 uint16_t and_mask;       // Mask Write Register (22)
                 uint16_t or_mask;        // Mask Write Register (22)
-                uint8_t sentinel;        // Not part of the actual protocol, there for offsetof() calculations
             };
         };
     };
-    uint8_t bytes[TF_MODBUS_TCP_MAX_REQUEST_PAYLOAD_LENGTH];
+    uint8_t bytes[TF_MODBUS_TCP_MAX_PAYLOAD_LENGTH];
 };
 
 union TFModbusTCPRequest
@@ -157,7 +157,7 @@ union TFModbusTCPRequest
         TFModbusTCPHeader header;
         TFModbusTCPRequestPayload payload;
     };
-    uint8_t bytes[TF_MODBUS_TCP_HEADER_LENGTH + TF_MODBUS_TCP_MAX_REQUEST_PAYLOAD_LENGTH];
+    uint8_t bytes[TF_MODBUS_TCP_HEADER_LENGTH + TF_MODBUS_TCP_MAX_PAYLOAD_LENGTH];
 };
 
 union TFModbusTCPResponsePayload
@@ -178,7 +178,6 @@ union TFModbusTCPResponsePayload
                                                                                      // Read Discrete Inputs (2)
                     uint16_t register_values[TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT]; // Read Holding Registers (3),
                                                                                      // Read Input Registers (4)
-                    uint8_t exception_sentinel;                                      // Not part of the actual protocol, there for offsetof() calculations
                 };
             };
             struct [[gnu::packed]] {
@@ -194,11 +193,10 @@ union TFModbusTCPResponsePayload
                     uint16_t and_mask;   // Mask Write Register (22)
                 };
                 uint16_t or_mask;        // Mask Write Register (22)
-                uint8_t sentinel;        // Not part of the actual protocol, there for offsetof() calculations
             };
         };
     };
-    uint8_t bytes[TF_MODBUS_TCP_MAX_RESPONSE_PAYLOAD_LENGTH];
+    uint8_t bytes[TF_MODBUS_TCP_MAX_PAYLOAD_LENGTH];
 };
 
 union TFModbusTCPResponse
@@ -207,7 +205,7 @@ union TFModbusTCPResponse
         TFModbusTCPHeader header;
         TFModbusTCPResponsePayload payload;
     };
-    uint8_t bytes[TF_MODBUS_TCP_HEADER_LENGTH + TF_MODBUS_TCP_MAX_RESPONSE_PAYLOAD_LENGTH];
+    uint8_t bytes[TF_MODBUS_TCP_HEADER_LENGTH + TF_MODBUS_TCP_MAX_PAYLOAD_LENGTH];
 };
 
 #if defined(__GNUC__)

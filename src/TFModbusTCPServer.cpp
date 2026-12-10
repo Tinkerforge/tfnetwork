@@ -314,7 +314,6 @@ void TFModbusTCPServer::tick()
     }
 
     if (readable_fd_count > 0 && FD_ISSET(server_fd, &fdset)) {
-
         struct sockaddr_storage addr_storage;
         socklen_t addr_storage_length = sizeof(addr_storage);
         int socket_fd = accept(server_fd, reinterpret_cast<struct sockaddr *>(&addr_storage), &addr_storage_length);
@@ -526,7 +525,7 @@ void TFModbusTCPServer::tick()
                 continue;
             }
 
-            if (frame_length < TF_MODBUS_TCP_MIN_REQUEST_FRAME_LENGTH) {
+            if (frame_length < TF_MODBUS_TCP_MIN_FRAME_LENGTH) {
                 tf_network_debugfln("() disconnecting client due to protocol error, frame length too short (client=%p frame_length=%u)",
                                     static_cast<void *>(client), frame_length);
 
@@ -535,7 +534,7 @@ void TFModbusTCPServer::tick()
                 continue;
             }
 
-            if (frame_length > TF_MODBUS_TCP_MAX_REQUEST_FRAME_LENGTH) {
+            if (frame_length > TF_MODBUS_TCP_MAX_FRAME_LENGTH) {
                 tf_network_debugfln("() disconnecting client due to protocol error, frame length too long (client=%p frame_length=%u)",
                                     static_cast<void *>(client), frame_length);
 
@@ -833,7 +832,7 @@ void TFModbusTCPServer::tick()
             {
                 uint16_t min_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
                                           + offsetof(TFModbusTCPRequestPayload, register_values)
-                                          + (TF_MODBUS_TCP_MIN_WRITE_REGISTER_COUNT * 2);
+                                          + TF_MODBUS_TCP_MIN_WRITE_REGISTER_BYTE_COUNT;
 
                 if (frame_length < min_frame_length) {
                     tf_network_debugfln("() frame length too short (client=%p frame_length=%u min_frame_length=%u)",
