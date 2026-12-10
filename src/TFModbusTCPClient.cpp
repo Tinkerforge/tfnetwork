@@ -527,16 +527,6 @@ bool TFModbusTCPClient::recv_hook()
         pending_response.header.frame_length += result;
     }
 
-    if (pending_response.header.frame_length < TF_MODBUS_TCP_MIN_FRAME_LENGTH) {
-        tf_network_debugfln("() frame too short (pending_response.header.frame_length=%u min_frame_length=%u",
-                            pending_response.header.frame_length, TF_MODBUS_TCP_MIN_FRAME_LENGTH);
-
-        snprintf(error_message, sizeof(error_message), "Actual frame length is %u, minimum is %u", pending_response.header.frame_length, TF_MODBUS_TCP_MIN_FRAME_LENGTH);
-        finish_pending_transaction(pending_response.header.transaction_id, TFModbusTCPClientTransactionResult::ResponseFrameShorterThanMinimum, error_message);
-        disconnect(TFGenericTCPClientDisconnectReason::ProtocolError, -1);
-        return false;
-    }
-
     if (pending_transaction == nullptr) {
         tf_network_debugfln("() no pending transaction for response");
 
