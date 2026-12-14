@@ -300,7 +300,7 @@ int main()
             }
 
             for (uint16_t i = 0; i < data_count; ++i) {
-                static_cast<uint16_t *>(data_values)[i] = register_values[start_address + i];
+                static_cast<uint16_t *>(data_values)[i] = register_values[address_offset + i];
 
                 TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, static_cast<uint16_t *>(data_values)[i]);
             }
@@ -324,7 +324,7 @@ int main()
             }
 
             for (uint16_t i = 0; i < data_count; ++i) {
-                register_values[start_address + i] = static_cast<uint16_t *>(data_values)[i];
+                register_values[address_offset + i] = static_cast<uint16_t *>(data_values)[i];
 
                 TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, static_cast<uint16_t *>(data_values)[i]);
             }
