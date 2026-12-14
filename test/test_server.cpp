@@ -168,9 +168,17 @@ int main()
             return TFModbusTCPExceptionCode::Success;
         }
         else if (function_code == TFModbusTCPFunctionCode::MaskWriteRegister) {
+            uint16_t and_mask  = static_cast<uint16_t *>(data_values)[0];
+            uint16_t or_mask   = static_cast<uint16_t *>(data_values)[1];
+            uint16_t old_value = holding_register_values[start_address];
+            uint16_t new_value = (old_value & and_mask) | (or_mask & ~and_mask);
+
             TFNetwork::logfln("mask_write_register connection_id=%" PRIu64 " unit_id=%u start_address=%u|0x%X and_mask=%u or_mask=%u",
-                              connection_id, unit_id, start_address, start_address,
-                              static_cast<uint16_t *>(data_values)[0], static_cast<uint16_t *>(data_values)[1]);
+                              connection_id, unit_id, start_address, start_address, and_mask, or_mask);
+
+            holding_register_values[start_address] = new_value;
+
+            TFNetwork::logfln("  %u|0x%X: %u -> %u", start_address, start_address, old_value, new_value);
 
             return TFModbusTCPExceptionCode::Success;
         }
