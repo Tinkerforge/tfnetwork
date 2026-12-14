@@ -50,6 +50,12 @@ int main()
         holding_register_values[i] = i;
     }
 
+    uint8_t coil_values[UINT16_MAX + 1] = {};
+
+    for (size_t i = 0; i < std::size(coil_values); ++i) {
+        coil_values[i] = i & 1;
+    }
+
     TFNetwork::logfln("start...");
     bool started = server.start(&bind_address, 502,
     [](uint64_t connection_id, const ip_addr_t *peer_address, uint16_t port) {
@@ -65,7 +71,7 @@ int main()
                           get_tf_modbus_tcp_server_client_disconnect_reason_name(reason),
                           error_number);
     },
-    [&holding_register_values](uint64_t connection_id, uint8_t unit_id, TFModbusTCPFunctionCode function_code, uint16_t start_address, uint16_t data_count, void *data_values) {
+    [&holding_register_values, &coil_values](uint64_t connection_id, uint8_t unit_id, TFModbusTCPFunctionCode function_code, uint16_t start_address, uint16_t data_count, void *data_values) {
         if (unit_id == 3) {
             return TFModbusTCPExceptionCode::ForceTimeout;
         }
@@ -75,7 +81,7 @@ int main()
                               connection_id, unit_id, start_address, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
-                if (((start_address + i) & 1) == 0) {
+                if (coil_values[start_address + i] == 0) {
                     static_cast<uint8_t *>(data_values)[i / 8] &= ~static_cast<uint8_t>(1 << (i % 8));
                 }
                 else {
@@ -142,7 +148,9 @@ int main()
                               connection_id, unit_id, start_address, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
-                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, (static_cast<uint8_t *>(data_values)[i / 8] >> (i % 8)) & 1);
+                coil_values[start_address + i] = (static_cast<uint8_t *>(data_values)[i / 8] >> (i % 8)) & 1;
+
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, coil_values[start_address + i]);
             }
 
             return TFModbusTCPExceptionCode::Success;
