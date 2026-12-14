@@ -1,7 +1,10 @@
 test/test_client
 test/test_client_simple
+test/test_client_protocol
 test/test_pool
 test/test_pool_simple
 test/test_pool_abort
 test/test_server
+test/test_server_protocol
 test/test_sun_spec
+test/.build_flags

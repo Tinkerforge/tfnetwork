@@ -1,0 +1,1439 @@
+/* TFNetwork
+ * Copyright (C) 2026 Matthias Bolte <matthias@tinkerforge.com>
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the
+ * Free Software Foundation, Inc., 59 Temple Place - Suite 330,
+ * Boston, MA 02111-1307, USA.
+ */
+
+// Self-checking test for the TFModbusTCPClient wire protocol handling. The
+// client connects to a fake server that runs in-process on the loopback
+// interface and answers with raw frames over plain sockets. Exits with 0 if
+// all checks passed, 1 otherwise.
+//
+// Usage: ./test_client_protocol [port]   (uses port and port + 1, default 15040)
+
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <arpa/inet.h>
+#include <netinet/tcp.h>
+#include <deque>
+#include <initializer_list>
+#include <string>
+#include <utility>
+#include <vector>
+#include <TFTools/Micros.h>
+
+#include "../src/TFNetwork.h"
+#include "../src/TFModbusTCPClient.h"
+
+using FC = TFModbusTCPFunctionCode;
+using TR = TFModbusTCPClientTransactionResult;
+using CR = TFGenericTCPClientConnectResult;
+using DR = TFGenericTCPClientDisconnectReason;
+using CS = TFGenericTCPClientConnectionStatus;
+using Bytes = std::vector<uint8_t>;
+
+static int check_count = 0;
+static int failure_count = 0;
+
+#define CHECK(...) check((__VA_ARGS__), #__VA_ARGS__, __LINE__)
+#define EXPECT_REQUEST(...) expect_request(__LINE__, __VA_ARGS__)
+#define CHECK_RESULT(...) check_result(__LINE__, __VA_ARGS__)
+#define CHECK_IMMEDIATE_RESULT(...) check_immediate_result(__LINE__, __VA_ARGS__)
+#define ROUND_TRIP(...) round_trip(__LINE__, __VA_ARGS__)
+
+static bool check(bool condition, const char *expression, int line)
+{
+    ++check_count;
+
+    if (!condition) {
+        ++failure_count;
+        printf("FAIL line %d: %s\n", line, expression);
+    }
+
+    return condition;
+}
+
+static std::string hex(const Bytes &bytes)
+{
+    std::string result;
+    char buffer[4];
+
+    for (uint8_t byte : bytes) {
+        snprintf(buffer, sizeof(buffer), "%02X ", byte);
+        result += buffer;
+    }
+
+    return result;
+}
+
+static Bytes u16(uint16_t value)
+{
+    return {static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value & 0xFF)};
+}
+
+static Bytes cat(std::initializer_list<Bytes> parts)
+{
+    Bytes result;
+
+    for (const Bytes &part : parts) {
+        result.insert(result.end(), part.begin(), part.end());
+    }
+
+    return result;
+}
+
+static Bytes frame_raw(uint16_t transaction_id, uint16_t protocol_id, uint16_t frame_length, uint8_t unit_id, const Bytes &pdu)
+{
+    return cat({u16(transaction_id), u16(protocol_id), u16(frame_length), {unit_id}, pdu});
+}
+
+static Bytes frame(uint16_t transaction_id, uint8_t unit_id, const Bytes &pdu)
+{
+    return frame_raw(transaction_id, 0, static_cast<uint16_t>(1 + pdu.size()), unit_id, pdu);
+}
+
+static Bytes raw_bytes(const void *buffer, size_t length)
+{
+    const uint8_t *bytes = static_cast<const uint8_t *>(buffer);
+
+    return Bytes(bytes, bytes + length);
+}
+
+static uint16_t port = 15040;
+static int listen_fd = -1;
+
+#define RESOLVE_ERROR 4242
+
+static bool defer_resolve = false;
+static std::vector<std::pair<std::string, TFNetworkResolveResultCallback>> deferred_resolves;
+
+// Only resolves dotted IPv4 addresses, everything else fails
+static void resolve_now(const char *host, const TFNetworkResolveResultCallback &callback)
+{
+    struct in_addr in;
+
+    if (inet_pton(AF_INET, host, &in) != 1) {
+        callback(nullptr, RESOLVE_ERROR);
+        return;
+    }
+
+    ip_addr_t address;
+    ip_addr_set_ip4_u32_val(address, in.s_addr);
+
+    callback(&address, 0);
+}
+
+void TFNetwork::resolve(const char *host, TFNetworkResolveResultCallback &&callback)
+{
+    if (defer_resolve) {
+        deferred_resolves.emplace_back(host, std::move(callback));
+    }
+    else {
+        resolve_now(host, callback);
+    }
+}
+
+struct Result
+{
+    size_t count = 0;
+    TR result = TR::Success;
+    std::string error_message;
+};
+
+class Fixture
+{
+public:
+    Fixture(TFModbusTCPByteOrder byte_order = TFModbusTCPByteOrder::Host) : client(byte_order) {}
+
+    ~Fixture()
+    {
+        client.disconnect();
+        close_peer();
+    }
+
+    void connect_async(const char *host = "127.0.0.1")
+    {
+        close_peer();
+        connect_results.clear();
+
+        client.connect(host, port,
+        [this](CR result, int) {
+            connect_results.push_back(result);
+        },
+        [this](DR reason, int) {
+            disconnect_reasons.push_back(reason);
+        });
+    }
+
+    bool wait_connected(micros_t timeout = 1_s)
+    {
+        micros_t deadline = calculate_deadline(timeout);
+
+        while (!deadline_elapsed(deadline)) {
+            client.tick();
+
+            if (peer_fd < 0) {
+                peer_fd = accept(listen_fd, nullptr, nullptr);
+            }
+
+            if (!connect_results.empty() && (connect_results.back() != CR::Connected || peer_fd >= 0)) {
+                break;
+            }
+
+            usleep(100);
+        }
+
+        return connect_results.size() == 1 && connect_results[0] == CR::Connected && peer_fd >= 0;
+    }
+
+    bool connect()
+    {
+        connect_async();
+
+        return wait_connected();
+    }
+
+    Result &transact(uint8_t unit_id, FC function_code, uint16_t start_address, uint16_t data_count, void *buffer,
+                     micros_t timeout = 1_s, uint16_t transaction_id_mask = UINT16_MAX)
+    {
+        results.emplace_back();
+        Result &result = results.back();
+
+        client.transact(unit_id, function_code, start_address, data_count, buffer, timeout,
+        [&result](TR transaction_result, const char *error_message) {
+            ++result.count;
+            result.result        = transaction_result;
+            result.error_message = error_message != nullptr ? error_message : "";
+        },
+        transaction_id_mask);
+
+        return result;
+    }
+
+    void pump(micros_t duration)
+    {
+        micros_t deadline = calculate_deadline(duration);
+
+        while (!deadline_elapsed(deadline)) {
+            poll();
+            usleep(100);
+        }
+    }
+
+    // Receives one complete MBAP frame sent by the client
+    bool receive_request(Bytes &request, micros_t timeout = 1_s)
+    {
+        micros_t deadline = calculate_deadline(timeout);
+
+        while (true) {
+            if (rx.size() >= 6) {
+                size_t total = 6 + ((rx[4] << 8) | rx[5]);
+
+                if (rx.size() >= total) {
+                    request.assign(rx.begin(), rx.begin() + total);
+                    rx.erase(rx.begin(), rx.begin() + total);
+                    return true;
+                }
+            }
+
+            if (peer_closed || deadline_elapsed(deadline)) {
+                return false;
+            }
+
+            poll();
+            usleep(100);
+        }
+    }
+
+    // True if the client didn't send anything
+    bool no_request(micros_t duration = 50_ms)
+    {
+        pump(duration);
+
+        return rx.empty();
+    }
+
+    void respond(const Bytes &bytes)
+    {
+        if (send(peer_fd, bytes.data(), bytes.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(bytes.size())) {
+            TFNetwork::abortf<128>("send() failed: %s", strerror(errno));
+        }
+    }
+
+    // Sends one byte at a time and lets the client process each byte separately
+    void respond_bytewise(const Bytes &bytes)
+    {
+        for (uint8_t byte : bytes) {
+            respond({byte});
+            pump(1_ms);
+        }
+    }
+
+    bool wait(const Result &result, micros_t timeout = 1_s)
+    {
+        micros_t deadline = calculate_deadline(timeout);
+
+        while (result.count == 0 && !deadline_elapsed(deadline)) {
+            poll();
+            usleep(100);
+        }
+
+        return result.count > 0;
+    }
+
+    bool wait_peer_closed(micros_t timeout = 1_s)
+    {
+        micros_t deadline = calculate_deadline(timeout);
+
+        while (!peer_closed && !deadline_elapsed(deadline)) {
+            poll();
+            usleep(100);
+        }
+
+        return peer_closed;
+    }
+
+    void close_peer()
+    {
+        if (peer_fd >= 0) {
+            close(peer_fd);
+            peer_fd = -1;
+        }
+
+        rx.clear();
+        peer_closed = false;
+    }
+
+    size_t count_results(TR result) const
+    {
+        size_t count = 0;
+
+        for (const Result &r : results) {
+            if (r.count > 0 && r.result == result) {
+                ++count;
+            }
+        }
+
+        return count;
+    }
+
+    TFModbusTCPClient client;
+    std::vector<CR> connect_results;
+    std::vector<DR> disconnect_reasons;
+    std::deque<Result> results; // deque keeps references stable
+
+private:
+    void poll()
+    {
+        client.tick();
+
+        while (peer_fd >= 0 && !peer_closed) {
+            uint8_t buffer[512];
+            ssize_t result = recv(peer_fd, buffer, sizeof(buffer), MSG_DONTWAIT);
+
+            if (result > 0) {
+                rx.insert(rx.end(), buffer, buffer + result);
+            }
+            else if (result == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+                peer_closed = true;
+            }
+            else {
+                break;
+            }
+        }
+    }
+
+    int peer_fd = -1;
+    Bytes rx;
+    bool peer_closed = false;
+};
+
+// Checks the request received by the fake server and returns its transaction ID
+static uint16_t expect_request(int line, Fixture &f, uint8_t unit_id, const Bytes &pdu)
+{
+    Bytes actual;
+
+    ++check_count;
+
+    if (!f.receive_request(actual)) {
+        ++failure_count;
+        printf("FAIL line %d: no request\n  expected: %s\n", line, hex(frame(0, unit_id, pdu)).c_str());
+        return 0;
+    }
+
+    uint16_t transaction_id = static_cast<uint16_t>((actual[0] << 8) | actual[1]);
+    Bytes expected = frame(transaction_id, unit_id, pdu);
+
+    if (actual != expected) {
+        ++failure_count;
+        printf("FAIL line %d: unexpected request\n  expected: %s\n  actual:   %s\n", line, hex(expected).c_str(), hex(actual).c_str());
+    }
+
+    return transaction_id;
+}
+
+static void report_result(int line, const Result &r, TR expected)
+{
+    ++failure_count;
+    printf("FAIL line %d: result %s (count=%zu error_message=\"%s\"), expected %s\n", line,
+           get_tf_modbus_tcp_client_transaction_result_name(r.result), r.count, r.error_message.c_str(),
+           get_tf_modbus_tcp_client_transaction_result_name(expected));
+}
+
+static void check_result(int line, Fixture &f, const Result &r, TR expected)
+{
+    ++check_count;
+
+    if (!f.wait(r)) {
+        ++failure_count;
+        printf("FAIL line %d: no result, expected %s\n", line, get_tf_modbus_tcp_client_transaction_result_name(expected));
+    }
+    else if (r.count != 1 || r.result != expected) {
+        report_result(line, r, expected);
+    }
+}
+
+// For results that have to be reported synchronously from within transact()
+static void check_immediate_result(int line, const Result &r, TR expected)
+{
+    ++check_count;
+
+    if (r.count != 1 || r.result != expected) {
+        report_result(line, r, expected);
+    }
+}
+
+static uint16_t round_trip(int line, Fixture &f, uint8_t unit_id, FC function_code, uint16_t start_address, uint16_t data_count, void *buffer,
+                           const Bytes &request_pdu, const Bytes &response_pdu, TR expected)
+{
+    Result &r = f.transact(unit_id, function_code, start_address, data_count, buffer);
+    uint16_t transaction_id = expect_request(line, f, unit_id, request_pdu);
+
+    f.respond(frame(transaction_id, unit_id, response_pdu));
+    check_result(line, f, r, expected);
+
+    return transaction_id;
+}
+
+static void test_connect()
+{
+    std::vector<CR> results;
+    std::vector<int> error_numbers;
+    std::vector<DR> reasons;
+
+    auto on_connect = [&](CR result, int error_number) {
+        results.push_back(result);
+        error_numbers.push_back(error_number);
+    };
+
+    auto on_disconnect = [&](DR reason, int) {
+        reasons.push_back(reason);
+    };
+
+    {
+        TFModbusTCPClient client(TFModbusTCPByteOrder::Host);
+
+        client.connect("127.0.0.1", 0, on_connect, on_disconnect);
+        client.connect("", port, on_connect, on_disconnect);
+        client.connect(nullptr, port, on_connect, on_disconnect);
+        client.connect("127.0.0.1", port, on_connect, nullptr);
+
+        CHECK(results == std::vector<CR>{CR::InvalidArgument, CR::InvalidArgument, CR::InvalidArgument, CR::InvalidArgument});
+        CHECK(client.get_connection_status() == CS::Disconnected);
+    }
+
+    // Abort before the first tick, connecting twice is rejected
+    {
+        TFModbusTCPClient client(TFModbusTCPByteOrder::Host);
+
+        results.clear();
+        client.connect("127.0.0.1", port, on_connect, on_disconnect);
+        CHECK(client.get_connection_status() == CS::InProgress);
+
+        client.connect("127.0.0.1", port, on_connect, on_disconnect);
+        CHECK(results == std::vector<CR>{CR::AlreadyConnected});
+
+        CHECK(client.disconnect() == TFGenericTCPClientDisconnectResult::Disconnected);
+        CHECK(results == std::vector<CR>{CR::AlreadyConnected, CR::AbortRequested});
+        CHECK(client.get_connection_status() == CS::Disconnected);
+        CHECK(client.disconnect() == TFGenericTCPClientDisconnectResult::NotConnected);
+    }
+
+    // Resolve failure reports the error number of the resolver
+    {
+        TFModbusTCPClient client(TFModbusTCPByteOrder::Host);
+
+        results.clear();
+        error_numbers.clear();
+        client.connect("unresolvable.invalid", port, on_connect, on_disconnect);
+        client.tick();
+
+        CHECK(results == std::vector<CR>{CR::ResolveFailed});
+        CHECK(error_numbers == std::vector<int>{RESOLVE_ERROR});
+        CHECK(client.get_connection_status() == CS::Disconnected);
+    }
+
+    // Connection refused, the port is bound but not listening
+    {
+        int refusing_fd = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+
+        addr.sin_family      = AF_INET;
+        addr.sin_port        = htons(port + 1);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+        if (refusing_fd < 0 || bind(refusing_fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0) {
+            TFNetwork::abortf<128>("could not bind port %u: %s", port + 1, strerror(errno));
+        }
+
+        TFModbusTCPClient client(TFModbusTCPByteOrder::Host);
+        micros_t deadline = calculate_deadline(1_s);
+
+        results.clear();
+        error_numbers.clear();
+        client.connect("127.0.0.1", static_cast<uint16_t>(port + 1), on_connect, on_disconnect);
+
+        while (results.empty() && !deadline_elapsed(deadline)) {
+            client.tick();
+            usleep(100);
+        }
+
+        CHECK(results.size() == 1 && (results[0] == CR::SocketConnectFailed || results[0] == CR::SocketConnectAsyncFailed));
+        CHECK(error_numbers == std::vector<int>{ECONNREFUSED});
+        CHECK(client.get_connection_status() == CS::Disconnected);
+
+        close(refusing_fd);
+    }
+
+    CHECK(reasons.empty());
+
+    // Connect, disconnect and reconnect with the same client
+    {
+        Fixture f;
+
+        if (!CHECK(f.connect())) {
+            return;
+        }
+
+        CHECK(f.client.get_connection_status() == CS::Connected);
+
+        results.clear();
+        f.client.connect("127.0.0.1", port, on_connect, on_disconnect);
+        CHECK(results == std::vector<CR>{CR::AlreadyConnected});
+
+        CHECK(f.client.disconnect() == TFGenericTCPClientDisconnectResult::Disconnected);
+        CHECK(f.disconnect_reasons == std::vector<DR>{DR::Requested});
+        CHECK(f.client.get_connection_status() == CS::Disconnected);
+        CHECK(f.wait_peer_closed());
+        CHECK(f.client.disconnect() == TFGenericTCPClientDisconnectResult::NotConnected);
+
+        CHECK(f.connect());
+        CHECK(f.client.get_connection_status() == CS::Connected);
+    }
+}
+
+static void test_stale_resolve()
+{
+    Fixture f;
+
+    defer_resolve = true;
+    deferred_resolves.clear();
+
+    f.connect_async();
+    f.client.tick();
+    CHECK(deferred_resolves.size() == 1);
+
+    f.client.disconnect();
+    CHECK(f.connect_results == std::vector<CR>{CR::AbortRequested});
+
+    f.connect_async();
+    f.client.tick();
+    CHECK(deferred_resolves.size() == 2);
+
+    defer_resolve = false;
+
+    // The resolve result for the aborted connection attempt is ignored
+    if (deferred_resolves.size() == 2) {
+        resolve_now(deferred_resolves[0].first.c_str(), deferred_resolves[0].second);
+        f.pump(50_ms);
+
+        CHECK(f.connect_results.empty());
+        CHECK(f.client.get_connection_status() == CS::InProgress);
+        CHECK(accept(listen_fd, nullptr, nullptr) < 0);
+
+        resolve_now(deferred_resolves[1].first.c_str(), deferred_resolves[1].second);
+        CHECK(f.wait_connected());
+    }
+
+    deferred_resolves.clear();
+}
+
+static void test_argument_validation()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers[2] = {0, 0};
+    uint8_t coils[2] = {0, 0};
+    uint8_t coil_value = 2;
+    uint8_t coils_with_unused_bit[2] = {0xFF, 0x04};
+
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 0, 1, nullptr), TR::InvalidArgument);
+
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadCoils, 0, 0, coils), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadCoils, 0, TF_MODBUS_TCP_MAX_READ_COIL_COUNT + 1, coils), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadCoils, 65535, 2, coils), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadDiscreteInputs, 0, 0, coils), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadDiscreteInputs, 65535, 2, coils), TR::InvalidArgument);
+
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 0, 0, registers), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 0, TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT + 1, registers), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 65535, 2, registers), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadInputRegisters, 0, TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT + 1, registers), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadInputRegisters, 65535, 2, registers), TR::InvalidArgument);
+
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteSingleCoil, 0, 2, coils), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteSingleCoil, 0, 1, &coil_value), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteSingleRegister, 0, 2, registers), TR::InvalidArgument);
+
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleCoils, 0, 0, coils), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleCoils, 0, TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT + 1, coils), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleCoils, 65535, 2, coils), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleCoils, 0, 10, coils_with_unused_bit), TR::InvalidArgument);
+
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleRegisters, 0, 0, registers), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleRegisters, 0, TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT + 1, registers), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleRegisters, 65535, 2, registers), TR::InvalidArgument);
+
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::MaskWriteRegister, 0, 1, registers), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, static_cast<FC>(7), 0, 1, registers), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers, -1_s), TR::InvalidArgument);
+
+    CHECK(f.no_request());
+    CHECK(registers[0] == 0 && registers[1] == 0);
+}
+
+static void test_not_connected()
+{
+    uint16_t registers[1] = {0};
+
+    {
+        Fixture f;
+        CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers), TR::NotConnected);
+
+        // Still connecting
+        f.connect_async();
+        CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers), TR::NotConnected);
+    }
+
+    {
+        Fixture f;
+
+        if (!CHECK(f.connect())) {
+            return;
+        }
+
+        f.client.disconnect();
+        CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers), TR::NotConnected);
+    }
+}
+
+static void test_read_registers()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers[4] = {0, 0, 0, 0xDEAD};
+
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 100, 3, registers,
+               cat({{0x03}, u16(100), u16(3)}),
+               cat({{0x03, 0x06}, u16(0x1234), u16(0x5678), u16(0x9ABC)}),
+               TR::Success);
+
+    CHECK(registers[0] == 0x1234 && registers[1] == 0x5678 && registers[2] == 0x9ABC);
+    CHECK(registers[3] == 0xDEAD);
+
+    ROUND_TRIP(f, 7, FC::ReadInputRegisters, 65535, 1, registers,
+               cat({{0x04}, u16(65535), u16(1)}),
+               cat({{0x04, 0x02}, u16(0xFFFE)}),
+               TR::Success);
+
+    CHECK(registers[0] == 0xFFFE && registers[1] == 0x5678);
+
+    // Maximum register count
+    uint16_t many_registers[TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT];
+    Bytes values;
+
+    for (uint16_t i = 0; i < TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT; ++i) {
+        values = cat({values, u16(static_cast<uint16_t>(i * 3))});
+    }
+
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT, many_registers,
+               cat({{0x03}, u16(0), u16(TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT)}),
+               cat({{0x03, TF_MODBUS_TCP_MAX_READ_REGISTER_BYTE_COUNT}, values}),
+               TR::Success);
+
+    CHECK(many_registers[0] == 0 && many_registers[TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT - 1] == (TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT - 1) * 3);
+}
+
+static void test_read_coils()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint8_t coils[3] = {0, 0, 0xAA};
+
+    // Unused bits of the last byte are cleared
+    ROUND_TRIP(f, 1, FC::ReadCoils, 10, 10, coils,
+               cat({{0x01}, u16(10), u16(10)}),
+               {0x01, 0x02, 0xFF, 0xFF},
+               TR::Success);
+
+    CHECK(coils[0] == 0xFF && coils[1] == 0x03);
+    CHECK(coils[2] == 0xAA);
+
+    ROUND_TRIP(f, 1, FC::ReadDiscreteInputs, 0, 8, coils,
+               cat({{0x02}, u16(0), u16(8)}),
+               {0x02, 0x01, 0xA5},
+               TR::Success);
+
+    CHECK(coils[0] == 0xA5 && coils[1] == 0x03);
+
+    // Maximum coil count
+    uint8_t many_coils[TF_MODBUS_TCP_MAX_READ_COIL_BYTE_COUNT];
+
+    ROUND_TRIP(f, 1, FC::ReadCoils, 0, TF_MODBUS_TCP_MAX_READ_COIL_COUNT, many_coils,
+               cat({{0x01}, u16(0), u16(TF_MODBUS_TCP_MAX_READ_COIL_COUNT)}),
+               cat({{0x01, TF_MODBUS_TCP_MAX_READ_COIL_BYTE_COUNT}, Bytes(TF_MODBUS_TCP_MAX_READ_COIL_BYTE_COUNT, 0x5A)}),
+               TR::Success);
+
+    CHECK(raw_bytes(many_coils, sizeof(many_coils)) == Bytes(TF_MODBUS_TCP_MAX_READ_COIL_BYTE_COUNT, 0x5A));
+}
+
+static void test_write_single_coil()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint8_t on = 1;
+    uint8_t off = 0;
+
+    ROUND_TRIP(f, 1, FC::WriteSingleCoil, 20, 1, &on,
+               cat({{0x05}, u16(20), u16(0xFF00)}),
+               cat({{0x05}, u16(20), u16(0xFF00)}),
+               TR::Success);
+
+    ROUND_TRIP(f, 1, FC::WriteSingleCoil, 21, 1, &off,
+               cat({{0x05}, u16(21), u16(0x0000)}),
+               cat({{0x05}, u16(21), u16(0x0000)}),
+               TR::Success);
+}
+
+static void test_write_single_register()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t value = 0xABCD;
+
+    ROUND_TRIP(f, 1, FC::WriteSingleRegister, 30, 1, &value,
+               cat({{0x06}, u16(30), u16(0xABCD)}),
+               cat({{0x06}, u16(30), u16(0xABCD)}),
+               TR::Success);
+}
+
+static void test_write_multiple_coils()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    // Only the bytes covered by the data count are sent
+    uint8_t coils[3] = {0xFF, 0x03, 0xEE};
+
+    ROUND_TRIP(f, 1, FC::WriteMultipleCoils, 50, 10, coils,
+               cat({{0x0F}, u16(50), u16(10), {0x02, 0xFF, 0x03}}),
+               cat({{0x0F}, u16(50), u16(10)}),
+               TR::Success);
+
+    // Maximum coil count
+    Bytes many_coils(TF_MODBUS_TCP_MAX_WRITE_COIL_BYTE_COUNT, 0xA5);
+
+    ROUND_TRIP(f, 1, FC::WriteMultipleCoils, 0, TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT, many_coils.data(),
+               cat({{0x0F}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT), {TF_MODBUS_TCP_MAX_WRITE_COIL_BYTE_COUNT}, many_coils}),
+               cat({{0x0F}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT)}),
+               TR::Success);
+}
+
+static void test_write_multiple_registers()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers[3] = {0x1234, 0xABCD, 0xEEEE};
+
+    ROUND_TRIP(f, 1, FC::WriteMultipleRegisters, 40, 2, registers,
+               cat({{0x10}, u16(40), u16(2), {0x04}, u16(0x1234), u16(0xABCD)}),
+               cat({{0x10}, u16(40), u16(2)}),
+               TR::Success);
+
+    // Maximum register count
+    uint16_t many_registers[TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT];
+    Bytes values;
+
+    for (uint16_t i = 0; i < TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT; ++i) {
+        many_registers[i] = static_cast<uint16_t>(i * 5);
+        values = cat({values, u16(static_cast<uint16_t>(i * 5))});
+    }
+
+    ROUND_TRIP(f, 1, FC::WriteMultipleRegisters, 0, TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT, many_registers,
+               cat({{0x10}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT), {TF_MODBUS_TCP_MAX_WRITE_REGISTER_BYTE_COUNT}, values}),
+               cat({{0x10}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT)}),
+               TR::Success);
+}
+
+static void test_mask_write_register()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t masks[2] = {0xF0F0, 0x0A0A};
+
+    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks,
+               cat({{0x16}, u16(60), u16(0xF0F0), u16(0x0A0A)}),
+               cat({{0x16}, u16(60), u16(0xF0F0), u16(0x0A0A)}),
+               TR::Success);
+}
+
+static void test_network_byte_order()
+{
+    Fixture f(TFModbusTCPByteOrder::Network);
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    // Register values are passed through unmodified in both directions
+    uint16_t registers[2] = {0, 0};
+
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers,
+               cat({{0x03}, u16(0), u16(2)}),
+               {0x03, 0x04, 0x01, 0x02, 0x01, 0x03},
+               TR::Success);
+
+    CHECK(raw_bytes(registers, sizeof(registers)) == Bytes{0x01, 0x02, 0x01, 0x03});
+
+    Bytes write_bytes = {0x12, 0x34, 0xAB, 0xCD};
+    memcpy(registers, write_bytes.data(), sizeof(registers));
+
+    ROUND_TRIP(f, 1, FC::WriteMultipleRegisters, 0, 2, registers,
+               cat({{0x10}, u16(0), u16(2), {0x04}, write_bytes}),
+               cat({{0x10}, u16(0), u16(2)}),
+               TR::Success);
+
+    ROUND_TRIP(f, 1, FC::WriteSingleRegister, 0, 1, registers,
+               cat({{0x06}, u16(0), {0x12, 0x34}}),
+               cat({{0x06}, u16(0), {0x12, 0x34}}),
+               TR::Success);
+
+    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 0, 2, registers,
+               cat({{0x16}, u16(0), write_bytes}),
+               cat({{0x16}, u16(0), write_bytes}),
+               TR::Success);
+}
+
+static void test_transaction_ids()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers[1] = {0};
+    Bytes request_pdu = cat({{0x03}, u16(0), u16(1)});
+    Bytes response_pdu = cat({{0x03, 0x02}, u16(1)});
+
+    // Consecutive transactions use consecutive IDs
+    uint16_t transaction_id_1 = ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, response_pdu, TR::Success);
+    uint16_t transaction_id_2 = ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, response_pdu, TR::Success);
+
+    CHECK(transaction_id_2 == static_cast<uint16_t>(transaction_id_1 + 1));
+
+    // Transaction ID mask
+    Result &r3 = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers, 1_s, 0x00FF);
+    uint16_t transaction_id_3 = EXPECT_REQUEST(f, 1, request_pdu);
+
+    CHECK(transaction_id_3 == ((transaction_id_2 + 1) & 0x00FF));
+
+    f.respond(frame(transaction_id_3, 1, response_pdu));
+    CHECK_RESULT(f, r3, TR::Success);
+
+    // A response with a different transaction ID is ignored
+    Result &r4 = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+    uint16_t transaction_id_4 = EXPECT_REQUEST(f, 1, request_pdu);
+
+    registers[0] = 0;
+    f.respond(frame(transaction_id_4 ^ 0x8000, 1, cat({{0x03, 0x02}, u16(0xBAD)})));
+    f.pump(50_ms);
+    CHECK(r4.count == 0);
+    CHECK(registers[0] == 0);
+
+    f.respond(frame(transaction_id_4, 1, response_pdu));
+    CHECK_RESULT(f, r4, TR::Success);
+    CHECK(registers[0] == 1);
+}
+
+static void test_serialization()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers_a[1] = {0};
+    uint16_t registers_b[1] = {0};
+
+    Result &a = f.transact(1, FC::ReadHoldingRegisters, 1, 1, registers_a);
+    Result &b = f.transact(2, FC::ReadInputRegisters, 2, 1, registers_b);
+
+    // Only one request is on the wire at a time
+    uint16_t transaction_id_a = EXPECT_REQUEST(f, 1, cat({{0x03}, u16(1), u16(1)}));
+    CHECK(f.no_request());
+
+    f.respond(frame(transaction_id_a, 1, cat({{0x03, 0x02}, u16(0xAAAA)})));
+    CHECK_RESULT(f, a, TR::Success);
+    CHECK(b.count == 0);
+
+    uint16_t transaction_id_b = EXPECT_REQUEST(f, 2, cat({{0x04}, u16(2), u16(1)}));
+
+    f.respond(frame(transaction_id_b, 2, cat({{0x04, 0x02}, u16(0xBBBB)})));
+    CHECK_RESULT(f, b, TR::Success);
+    CHECK(registers_a[0] == 0xAAAA && registers_b[0] == 0xBBBB);
+}
+
+static void test_transact_from_callback()
+{
+    uint16_t registers_1[1] = {0};
+    uint16_t registers_2[1] = {0};
+    Result *second = nullptr;
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    f.client.transact(1, FC::ReadHoldingRegisters, 1, 1, registers_1, 1_s,
+    [&](TR result, const char *) {
+        CHECK(result == TR::Success);
+        second = &f.transact(1, FC::ReadHoldingRegisters, 2, 1, registers_2);
+    });
+
+    uint16_t transaction_id_1 = EXPECT_REQUEST(f, 1, cat({{0x03}, u16(1), u16(1)}));
+    f.respond(frame(transaction_id_1, 1, cat({{0x03, 0x02}, u16(0x1111)})));
+
+    uint16_t transaction_id_2 = EXPECT_REQUEST(f, 1, cat({{0x03}, u16(2), u16(1)}));
+
+    if (CHECK(second != nullptr)) {
+        f.respond(frame(transaction_id_2, 1, cat({{0x03, 0x02}, u16(0x2222)})));
+        CHECK_RESULT(f, *second, TR::Success);
+    }
+
+    CHECK(registers_1[0] == 0x1111 && registers_2[0] == 0x2222);
+}
+
+static void test_queue_limit()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers[1] = {0};
+
+    for (size_t i = 0; i < TF_MODBUS_TCP_CLIENT_MAX_SCHEDULED_TRANSACTION_COUNT; ++i) {
+        CHECK(f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers).count == 0);
+    }
+
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers), TR::NoTransactionAvailable);
+
+    // The pending transaction doesn't count against the limit
+    f.client.tick();
+    CHECK(f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers).count == 0);
+
+    f.client.disconnect();
+
+    CHECK(f.count_results(TR::Aborted) == TF_MODBUS_TCP_CLIENT_MAX_SCHEDULED_TRANSACTION_COUNT + 1);
+    CHECK(f.results.front().error_message == "Connection got closed");
+}
+
+static void test_timeout()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers[1] = {0};
+
+    Result &r1 = f.transact(1, FC::ReadHoldingRegisters, 1, 1, registers, 50_ms);
+    uint16_t transaction_id_1 = EXPECT_REQUEST(f, 1, cat({{0x03}, u16(1), u16(1)}));
+
+    CHECK_RESULT(f, r1, TR::Timeout);
+    CHECK(r1.error_message.rfind("After ", 0) == 0);
+
+    // A late response to the timed out transaction is ignored
+    Result &r2 = f.transact(1, FC::ReadHoldingRegisters, 2, 1, registers);
+    uint16_t transaction_id_2 = EXPECT_REQUEST(f, 1, cat({{0x03}, u16(2), u16(1)}));
+
+    f.respond(frame(transaction_id_1, 1, cat({{0x03, 0x02}, u16(0x1111)})));
+    f.pump(20_ms);
+    f.respond(frame(transaction_id_2, 1, cat({{0x03, 0x02}, u16(0x2222)})));
+
+    CHECK_RESULT(f, r2, TR::Success);
+    CHECK(registers[0] == 0x2222);
+    CHECK(r1.count == 1);
+    CHECK(f.client.get_connection_status() == CS::Connected);
+}
+
+static void test_exception_responses()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers[1] = {0xDEAD};
+    Bytes request_pdu = cat({{0x03}, u16(0), u16(1)});
+    const uint8_t known_codes[] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x08, 0x0A, 0x0B};
+    const uint8_t unknown_codes[] = {0x00, 0x07, 0x09, 0x0C, 0xFF};
+
+    for (uint8_t code : known_codes) {
+        ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, {0x83, code}, static_cast<TR>(code));
+    }
+
+    for (uint8_t code : unknown_codes) {
+        ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, {0x83, code}, TR::ResponseExceptionCodeUnknown);
+    }
+
+    // Exception code missing
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, {0x83}, TR::ResponseFrameShorterThanExpected);
+
+    CHECK(registers[0] == 0xDEAD);
+    CHECK(f.client.get_connection_status() == CS::Connected);
+}
+
+static void test_response_mismatches()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers[2] = {0xDEAD, 0xDEAD};
+    Bytes read_pdu = cat({{0x03}, u16(0), u16(2)});
+
+    {
+        Result &r = f.transact(1, FC::ReadHoldingRegisters, 0, 2, registers);
+        uint16_t transaction_id = EXPECT_REQUEST(f, 1, read_pdu);
+
+        f.respond(frame(transaction_id, 2, cat({{0x03, 0x04}, u16(1), u16(2)})));
+        CHECK_RESULT(f, r, TR::ResponseUnitIDMismatch);
+    }
+
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x04, 0x04}, u16(1), u16(2)}), TR::ResponseFunctionCodeMismatch);
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, {0x84, 0x02}, TR::ResponseFunctionCodeMismatch);
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x03, 0x02}, u16(1), u16(2)}), TR::ResponseByteCountMismatch);
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x03, 0x04}, u16(1)}), TR::ResponseFrameShorterThanExpected);
+
+    CHECK(registers[0] == 0xDEAD && registers[1] == 0xDEAD);
+
+    // Excess bytes within the frame are accepted
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x03, 0x04}, u16(1), u16(2), {0x00, 0x00}}), TR::Success);
+
+    CHECK(registers[0] == 1 && registers[1] == 2);
+
+    uint8_t coils[2] = {0xEE, 0xEE};
+
+    ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x01, 0xFF, 0xFF}, TR::ResponseByteCountMismatch);
+    ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x02, 0xFF}, TR::ResponseFrameShorterThanExpected);
+
+    CHECK(coils[0] == 0xEE && coils[1] == 0xEE);
+
+    uint8_t on = 1;
+    Bytes coil_pdu = cat({{0x05}, u16(20), u16(0xFF00)});
+
+    ROUND_TRIP(f, 1, FC::WriteSingleCoil, 20, 1, &on, coil_pdu, cat({{0x05}, u16(21), u16(0xFF00)}), TR::ResponseStartAddressMismatch);
+    ROUND_TRIP(f, 1, FC::WriteSingleCoil, 20, 1, &on, coil_pdu, cat({{0x05}, u16(20), u16(0x0000)}), TR::ResponseDataValueMismatch);
+    ROUND_TRIP(f, 1, FC::WriteSingleCoil, 20, 1, &on, coil_pdu, cat({{0x05}, u16(20)}), TR::ResponseFrameShorterThanExpected);
+
+    uint16_t value = 0xABCD;
+    Bytes register_pdu = cat({{0x06}, u16(30), u16(0xABCD)});
+
+    ROUND_TRIP(f, 1, FC::WriteSingleRegister, 30, 1, &value, register_pdu, cat({{0x06}, u16(31), u16(0xABCD)}), TR::ResponseStartAddressMismatch);
+    ROUND_TRIP(f, 1, FC::WriteSingleRegister, 30, 1, &value, register_pdu, cat({{0x06}, u16(30), u16(0xABCE)}), TR::ResponseDataValueMismatch);
+
+    uint16_t write_registers[2] = {1, 2};
+    Bytes write_pdu = cat({{0x10}, u16(40), u16(2), {0x04}, u16(1), u16(2)});
+
+    ROUND_TRIP(f, 1, FC::WriteMultipleRegisters, 40, 2, write_registers, write_pdu, cat({{0x10}, u16(41), u16(2)}), TR::ResponseStartAddressMismatch);
+    ROUND_TRIP(f, 1, FC::WriteMultipleRegisters, 40, 2, write_registers, write_pdu, cat({{0x10}, u16(40), u16(3)}), TR::ResponseDataCountMismatch);
+
+    uint8_t write_coils[1] = {0x01};
+    Bytes write_coils_pdu = cat({{0x0F}, u16(50), u16(1), {0x01, 0x01}});
+
+    ROUND_TRIP(f, 1, FC::WriteMultipleCoils, 50, 1, write_coils, write_coils_pdu, cat({{0x0F}, u16(50), u16(2)}), TR::ResponseDataCountMismatch);
+
+    uint16_t masks[2] = {0xF0F0, 0x0A0A};
+    Bytes mask_pdu = cat({{0x16}, u16(60), u16(0xF0F0), u16(0x0A0A)});
+
+    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(61), u16(0xF0F0), u16(0x0A0A)}), TR::ResponseStartAddressMismatch);
+    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(60), u16(0xF0F1), u16(0x0A0A)}), TR::ResponseAndMaskMismatch);
+    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(60), u16(0xF0F0), u16(0x0A0B)}), TR::ResponseOrMaskMismatch);
+
+    // None of this is a reason to disconnect
+    CHECK(f.client.get_connection_status() == CS::Connected);
+    CHECK(f.disconnect_reasons.empty());
+}
+
+static void test_partial_responses()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers[2] = {0, 0};
+    Bytes request_pdu = cat({{0x03}, u16(0), u16(2)});
+
+    {
+        Result &r = f.transact(1, FC::ReadHoldingRegisters, 0, 2, registers);
+        uint16_t transaction_id = EXPECT_REQUEST(f, 1, request_pdu);
+        Bytes response = frame(transaction_id, 1, cat({{0x03, 0x04}, u16(0x1111), u16(0x2222)}));
+
+        // Split within the header
+        f.respond(Bytes(response.begin(), response.begin() + 3));
+        f.pump(20_ms);
+        CHECK(r.count == 0);
+
+        // Split within the payload
+        f.respond(Bytes(response.begin() + 3, response.begin() + 9));
+        f.pump(20_ms);
+        CHECK(r.count == 0);
+
+        f.respond(Bytes(response.begin() + 9, response.end()));
+        CHECK_RESULT(f, r, TR::Success);
+        CHECK(registers[0] == 0x1111 && registers[1] == 0x2222);
+    }
+
+    // Every byte separately
+    {
+        Result &r = f.transact(1, FC::ReadHoldingRegisters, 0, 2, registers);
+        uint16_t transaction_id = EXPECT_REQUEST(f, 1, request_pdu);
+
+        f.respond_bytewise(frame(transaction_id, 1, cat({{0x03, 0x04}, u16(0x3333), u16(0x4444)})));
+        CHECK_RESULT(f, r, TR::Success);
+        CHECK(registers[0] == 0x3333 && registers[1] == 0x4444);
+    }
+}
+
+static void test_trailing_bytes()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers[1] = {0};
+    Bytes request_pdu = cat({{0x03}, u16(0), u16(1)});
+
+    // Fewer trailing bytes than a header are dropped together with the frame
+    Result &r1 = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+    uint16_t transaction_id_1 = EXPECT_REQUEST(f, 1, request_pdu);
+
+    f.respond(cat({frame(transaction_id_1, 1, cat({{0x03, 0x02}, u16(7)})), {0x00, 0x00}}));
+    CHECK_RESULT(f, r1, TR::Success);
+    CHECK(registers[0] == 7);
+
+    // The connection is still in sync
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, cat({{0x03, 0x02}, u16(8)}), TR::Success);
+    CHECK(registers[0] == 8);
+}
+
+static void test_unsolicited_response()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers[1] = {0};
+
+    f.respond(frame(0x4242, 1, cat({{0x03, 0x02}, u16(0xBAD)})));
+    f.pump(50_ms);
+
+    CHECK(f.client.get_connection_status() == CS::Connected);
+    CHECK(f.disconnect_reasons.empty());
+
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers,
+               cat({{0x03}, u16(0), u16(1)}),
+               cat({{0x03, 0x02}, u16(9)}),
+               TR::Success);
+
+    CHECK(registers[0] == 9);
+}
+
+static void test_protocol_errors()
+{
+    uint16_t registers[1] = {0};
+    Bytes request_pdu = cat({{0x03}, u16(0), u16(1)});
+
+    struct Case
+    {
+        uint16_t protocol_id;
+        uint16_t frame_length;
+        TR expected;
+    };
+
+    const Case cases[] = {
+        {1, 6,                                  TR::Aborted},
+        {0, 0,                                  TR::ResponseFrameShorterThanMinimum},
+        {0, 1,                                  TR::ResponseFrameShorterThanMinimum},
+        {0, TF_MODBUS_TCP_MAX_FRAME_LENGTH + 1, TR::ResponseFrameLongerThanMaximum},
+    };
+
+    for (const Case &c : cases) {
+        Fixture f;
+
+        if (!CHECK(f.connect())) {
+            return;
+        }
+
+        Result &pending = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+        uint16_t transaction_id = EXPECT_REQUEST(f, 1, request_pdu);
+        Result &scheduled = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+
+        f.respond(frame_raw(transaction_id, c.protocol_id, c.frame_length, 1, {}));
+
+        CHECK_RESULT(f, pending, c.expected);
+        CHECK_RESULT(f, scheduled, TR::Aborted);
+        CHECK(f.disconnect_reasons == std::vector<DR>{DR::ProtocolError});
+        CHECK(f.client.get_connection_status() == CS::Disconnected);
+        CHECK(f.wait_peer_closed());
+    }
+
+    // The longest valid frame length is accepted
+    {
+        Fixture f;
+
+        if (!CHECK(f.connect())) {
+            return;
+        }
+
+        ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu,
+                   cat({{0x03, 0x02}, u16(5), Bytes(TF_MODBUS_TCP_MAX_PAYLOAD_LENGTH - 4, 0x00)}),
+                   TR::Success);
+
+        CHECK(registers[0] == 5);
+        CHECK(f.client.get_connection_status() == CS::Connected);
+    }
+}
+
+static void test_peer_disconnect()
+{
+    uint16_t registers[1] = {0};
+    Bytes request_pdu = cat({{0x03}, u16(0), u16(1)});
+
+    // Between frames
+    {
+        Fixture f;
+
+        if (!CHECK(f.connect())) {
+            return;
+        }
+
+        Result &pending = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+        EXPECT_REQUEST(f, 1, request_pdu);
+        Result &scheduled = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+
+        f.close_peer();
+
+        CHECK_RESULT(f, pending, TR::Aborted);
+        CHECK_RESULT(f, scheduled, TR::Aborted);
+        CHECK(f.disconnect_reasons == std::vector<DR>{DR::DisconnectedByPeer});
+        CHECK(f.client.get_connection_status() == CS::Disconnected);
+    }
+
+    // Within a frame, after the header
+    {
+        Fixture f;
+
+        if (!CHECK(f.connect())) {
+            return;
+        }
+
+        Result &pending = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+        uint16_t transaction_id = EXPECT_REQUEST(f, 1, request_pdu);
+        Result &scheduled = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+
+        f.respond(frame_raw(transaction_id, 0, 5, 1, {}));
+        f.pump(20_ms);
+        f.close_peer();
+
+        CHECK_RESULT(f, pending, TR::DisconnectedByPeer);
+        CHECK_RESULT(f, scheduled, TR::Aborted);
+        CHECK(f.disconnect_reasons == std::vector<DR>{DR::DisconnectedByPeer});
+        CHECK(f.client.get_connection_status() == CS::Disconnected);
+    }
+}
+
+static void test_client_disconnect()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    uint16_t registers[1] = {0};
+
+    Result &pending = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+    EXPECT_REQUEST(f, 1, cat({{0x03}, u16(0), u16(1)}));
+    Result &scheduled = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+
+    CHECK(f.client.disconnect() == TFGenericTCPClientDisconnectResult::Disconnected);
+
+    CHECK_IMMEDIATE_RESULT(pending, TR::Aborted);
+    CHECK_IMMEDIATE_RESULT(scheduled, TR::Aborted);
+    CHECK(f.disconnect_reasons == std::vector<DR>{DR::Requested});
+    CHECK(f.wait_peer_closed());
+}
+
+static void run(const char *name, void (*test)())
+{
+    int previous_failure_count = failure_count;
+
+    printf("TEST %s\n", name);
+
+    test();
+
+    printf("%s %s\n", failure_count == previous_failure_count ? "PASS" : "FAIL", name);
+}
+
+#define RUN(test) run(#test, test)
+
+int main(int argc, char **argv)
+{
+    signal(SIGPIPE, SIG_IGN);
+
+    if (argc > 1) {
+        unsigned long port_arg = strtoul(argv[1], nullptr, 10);
+
+        if (port_arg == 0 || port_arg >= UINT16_MAX) {
+            printf("invalid port: %s\n", argv[1]);
+            return 1;
+        }
+
+        port = static_cast<uint16_t>(port_arg);
+    }
+
+    listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+
+    addr.sin_family      = AF_INET;
+    addr.sin_port        = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    int reuse_addr = 1;
+
+    if (listen_fd < 0
+     || setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse_addr, sizeof(reuse_addr)) < 0
+     || bind(listen_fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0
+     || listen(listen_fd, 5) < 0
+     || fcntl(listen_fd, F_SETFL, fcntl(listen_fd, F_GETFL, 0) | O_NONBLOCK) < 0) {
+        printf("could not listen on port %u: %s\n", port, strerror(errno));
+        return 1;
+    }
+
+    RUN(test_connect);
+    RUN(test_stale_resolve);
+    RUN(test_argument_validation);
+    RUN(test_not_connected);
+    RUN(test_read_registers);
+    RUN(test_read_coils);
+    RUN(test_write_single_coil);
+    RUN(test_write_single_register);
+    RUN(test_write_multiple_coils);
+    RUN(test_write_multiple_registers);
+    RUN(test_mask_write_register);
+    RUN(test_network_byte_order);
+    RUN(test_transaction_ids);
+    RUN(test_serialization);
+    RUN(test_transact_from_callback);
+    RUN(test_queue_limit);
+    RUN(test_timeout);
+    RUN(test_exception_responses);
+    RUN(test_response_mismatches);
+    RUN(test_partial_responses);
+    RUN(test_trailing_bytes);
+    RUN(test_unsolicited_response);
+    RUN(test_protocol_errors);
+    RUN(test_peer_disconnect);
+    RUN(test_client_disconnect);
+
+    close(listen_fd);
+
+    printf("%d of %d checks failed\n", failure_count, check_count);
+
+    return failure_count == 0 ? 0 : 1;
+}
