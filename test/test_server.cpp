@@ -19,6 +19,7 @@
 
 #include <inttypes.h>
 #include <signal.h>
+#include <array>
 
 #include "../src/TFNetwork.h"
 #include "../src/TFModbusTCPServer.h"
@@ -43,9 +44,9 @@ int main()
     ip_addr_t bind_address;
     ip_addr_set_any(bind_address);
 
-    uint16_t holding_register_values[UINT16_MAX] = {};
+    uint16_t holding_register_values[UINT16_MAX + 1] = {};
 
-    for (size_t i = 0; i < UINT16_MAX; ++i) {
+    for (size_t i = 0; i < std::size(holding_register_values); ++i) {
         holding_register_values[i] = i;
     }
 
