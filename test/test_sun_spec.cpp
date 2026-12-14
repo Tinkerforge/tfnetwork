@@ -86,11 +86,11 @@ int main()
         (uint16_t)INT16_MIN, // DCW
         UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, // DCWhInj
         UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, // DCWhAbs
-        (uint16_t)INT16_MIN, // DCA_SF
-        (uint16_t)INT16_MIN, // DCV_SF
-        (uint16_t)INT16_MIN, // DCW_SF
+        0, // DCA_SF
+        0, // DCV_SF
+        0, // DCW_SF
         (uint16_t)INT16_MIN, // DCWH_SF
-        (uint16_t)INT16_MIN, // Tmp_SF
+        0, // Tmp_SF
         0, // PrtTyp
         1, // ID
         R('F', 'a'), R('k', 'e'), R('-', '1'), 0, 0, 0, 0, 0, // IDStr
@@ -163,18 +163,18 @@ int main()
         (uint16_t)INT16_MIN, // ReqW
         UINT16_MAX, // SetOp
         UINT16_MAX, // SetInvState
-        (uint16_t)INT16_MIN, // AHRtg_SF
-        (uint16_t)INT16_MIN, // WHRtg_SF
-        (uint16_t)INT16_MIN, // WChaDisChaMax_SF
+        0, // AHRtg_SF
+        0, // WHRtg_SF
+        0, // WChaDisChaMax_SF
         (uint16_t)INT16_MIN, // DisChaRte_SF
-        (uint16_t)INT16_MIN, // SoC_SF
+        0, // SoC_SF
         (uint16_t)INT16_MIN, // DoD_SF
         (uint16_t)INT16_MIN, // SoH_SF
-        (uint16_t)INT16_MIN, // V_SF
-        (uint16_t)INT16_MIN, // CellV_SF
-        (uint16_t)INT16_MIN, // A_SF
-        (uint16_t)INT16_MIN, // AMax_SF
-        (uint16_t)INT16_MIN, // W_SF
+        0, // V_SF
+        0, // CellV_SF
+        0, // A_SF
+        0, // AMax_SF
+        0, // W_SF
 
         // Common Model header
         1, // ID
@@ -245,13 +245,13 @@ int main()
         0, // InOutWRte_RvrtTms
         0, // InOutWRte_RmpTms
         0, // ChaGriSet
-        (uint16_t)INT16_MIN, // WChaMax_SF
-        (uint16_t)INT16_MIN, // WChaDisChaGra_SF
-        (uint16_t)INT16_MIN, // VAChaMax_SF
-        (uint16_t)INT16_MIN, // MinRsvPct_SF
-        (uint16_t)INT16_MIN, // ChaState_SF
-        (uint16_t)INT16_MIN, // StorAval_SF
-        (uint16_t)INT16_MIN, // InBatV_SF
+        0, // WChaMax_SF
+        0, // WChaDisChaGra_SF
+        0, // VAChaMax_SF
+        0, // MinRsvPct_SF
+        0, // ChaState_SF
+        0, // StorAval_SF
+        0, // InBatV_SF
         (uint16_t)-2, // InOutWRte_SF
 
         // End Model header
