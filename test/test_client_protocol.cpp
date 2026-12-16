@@ -709,10 +709,9 @@ static void test_read_coils()
 
     uint8_t coils[3] = {0, 0, 0xAA};
 
-    // Unused bits of the last byte are cleared
     ROUND_TRIP(f, 1, FC::ReadCoils, 10, 10, coils,
                cat({{0x01}, u16(10), u16(10)}),
-               {0x01, 0x02, 0xFF, 0xFF},
+               {0x01, 0x02, 0xFF, 0x03},
                TR::Success);
 
     CHECK(coils[0] == 0xFF && coils[1] == 0x03);
@@ -1170,6 +1169,11 @@ static void test_response_mismatches()
     ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x01, 0xFF, 0xFF}, TR::ResponseByteCountMismatch);
     ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x02, 0xFF}, TR::ResponseFrameLengthMismatch);
     ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x02, 0xFF, 0x01, 0x00}, TR::ResponseFrameLengthMismatch);
+
+    // Unused bits of the last byte have to be zero (Application Protocol 6.1, 6.2)
+    ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x02, 0xFF, 0x03}, TR::ResponsePaddingBitsNotZero);
+    ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x02, 0xFF, 0x80}, TR::ResponsePaddingBitsNotZero);
+    ROUND_TRIP(f, 1, FC::ReadDiscreteInputs, 0, 1, coils, cat({{0x02}, u16(0), u16(1)}), {0x02, 0x01, 0xFF}, TR::ResponsePaddingBitsNotZero);
 
     CHECK(coils[0] == 0xEE && coils[1] == 0xEE);
 

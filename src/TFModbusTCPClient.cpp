@@ -124,6 +124,9 @@ const char *get_tf_modbus_tcp_client_transaction_result_name(TFModbusTCPClientTr
 
     case TFModbusTCPClientTransactionResult::ResponseExceptionCodeUnknown:
         return "ResponseExceptionCodeUnknown";
+
+    case TFModbusTCPClientTransactionResult::ResponsePaddingBitsNotZero:
+        return "ResponsePaddingBitsNotZero";
     }
 
     return "<Unknown>";
@@ -724,13 +727,24 @@ bool TFModbusTCPClient::recv_hook()
             return true;
         }
 
+        if (copy_coil_values && (pending_transaction->data_count % 8) != 0) {
+            uint8_t last_byte    = pending_response.payload.coil_values[pending_response.payload.byte_count - 1];
+            uint8_t padding_bits = last_byte & ~((1u << (pending_transaction->data_count % 8)) - 1);
+
+            if (padding_bits != 0) {
+                tf_network_debugfln("() padding bits not zero (last_byte=0x%02x padding_bits=0x%02x)",
+                                    last_byte, padding_bits);
+
+                snprintf(error_message, sizeof(error_message), "Actual padding bits are 0x%02x, expected is 0x00", padding_bits);
+                reset_pending_response();
+                finish_pending_transaction(TFModbusTCPClientTransactionResult::ResponsePaddingBitsNotZero, error_message);
+                return true;
+            }
+        }
+
         if (pending_transaction->buffer != nullptr) {
             if (copy_coil_values) {
                 memcpy(pending_transaction->buffer, pending_response.payload.coil_values, pending_response.payload.byte_count);
-
-                if ((pending_transaction->data_count % 8) != 0) {
-                    static_cast<uint8_t *>(pending_transaction->buffer)[pending_response.payload.byte_count - 1] &= (1u << (pending_transaction->data_count % 8)) - 1;
-                }
             }
 
             if (copy_register_values) {
