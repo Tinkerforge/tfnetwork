@@ -87,7 +87,6 @@ struct TFModbusTCPServerClient : public TFModbusTCPServerClientNode
     micros_t last_alive;
     TFModbusTCPRequest pending_request;
     size_t pending_request_header_used;
-    bool pending_request_header_checked;
     size_t pending_request_payload_used;
     TFModbusTCPResponse response;
 };

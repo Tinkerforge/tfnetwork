@@ -119,8 +119,8 @@ const char *get_tf_modbus_tcp_client_transaction_result_name(TFModbusTCPClientTr
     case TFModbusTCPClientTransactionResult::ResponseOrMaskMismatch:
         return "ResponseOrMaskMismatch";
 
-    case TFModbusTCPClientTransactionResult::ResponseFrameShorterThanExpected:
-        return "ResponseFrameShorterThanExpected";
+    case TFModbusTCPClientTransactionResult::ResponseFrameLengthMismatch:
+        return "ResponseFrameLengthMismatch";
 
     case TFModbusTCPClientTransactionResult::ResponseExceptionCodeUnknown:
         return "ResponseExceptionCodeUnknown";
@@ -430,6 +430,7 @@ bool TFModbusTCPClient::recv_hook()
     size_t pending_response_header_missing = sizeof(pending_response.header) - pending_response_header_used;
 
     if (pending_response_header_missing > 0) {
+        // receive missing response header
         ssize_t result = recv(pending_response.header.bytes + pending_response_header_used, pending_response_header_missing);
 
         if (result < 0) {
@@ -449,15 +450,21 @@ bool TFModbusTCPClient::recv_hook()
             ++pending_transaction_recvs;
         }
 
-        pending_response_header_used += result;
-        return true;
-    }
+        pending_response_header_used    += result;
+        pending_response_header_missing -= result;
 
-    if (!pending_response_header_checked) {
+        if (pending_response_header_missing > 0) {
+            return true;
+        }
+
+        // check response header
         pending_response.header.transaction_id = ntohs(pending_response.header.transaction_id);
         pending_response.header.protocol_id    = ntohs(pending_response.header.protocol_id);
         pending_response.header.frame_length   = ntohs(pending_response.header.frame_length);
 
+        // the spec requires to handle other protocols than Modbus by discarding their responses,
+        // but in the wild a mixed protocol device has never been observed. therefore the simple
+        // solution is choosen to not deal with other protocols than Modbus at all
         if (pending_response.header.protocol_id != 0) {
             tf_network_debugfln("() protocol ID is unsupported (pending_response.header.protocol_id=%u)", pending_response.header.protocol_id);
 
@@ -484,8 +491,6 @@ bool TFModbusTCPClient::recv_hook()
             disconnect(TFGenericTCPClientDisconnectReason::ProtocolError, -1);
             return false;
         }
-
-        pending_response_header_checked = true;
     }
 
     size_t pending_response_payload_missing = pending_response.header.frame_length - TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH - pending_response_payload_used;
@@ -498,35 +503,42 @@ bool TFModbusTCPClient::recv_hook()
         return true;
     }
 
-    // Check if data is remaining after indicated frame length has been read.
-    // A full header and longer can be another Modbus response. Anything shorter
-    // than a full header is either garbage or the header indicated fewer bytes
-    // than were actually present. If there is a possible trailing fragment
-    // append it to the payload.
-    int readable;
+    // the Sungrow WiNet-S dongle (confirmed on WiNet-S firmware M_WiNet-S_V01_V01_A) has a bug in its
+    // Modbus/TCP server resulting in sending exception responses with a frame length of 2 instead of 3
+    //
+    // https://github.com/pymodbus-dev/pymodbus/issues/1924
+    // https://github.com/pymodbus-dev/pymodbus/issues/2151
+    // https://github.com/pymodbus-dev/pymodbus/commit/fa935db71627bf57ecee8f4a932e048eb086f02b
+    // https://github.com/AlexanderLanin/homeassistant-sungrow/blob/4494ee539261af424ba0372140f3198328fe5c72/custom_components/sungrow/core/modbus_py.py#L29
+    //
+    // detect this case here and patch the response
+    if (pending_response.header.frame_length == 2 && (pending_response.payload.function_code & 0x80) != 0) {
+        int readable;
 
-    if (ioctl(socket_fd, FIONREAD, &readable) < 0) {
-        int saved_errno = errno;
+        if (ioctl(socket_fd, FIONREAD, &readable) < 0) {
+            int saved_errno = errno;
 
-        snprintf(error_message, sizeof(error_message), "%s (%d)", strerror(saved_errno), saved_errno);
-        finish_pending_transaction(pending_response.header.transaction_id, TFModbusTCPClientTransactionResult::ReceiveFailed, error_message);
-        disconnect(TFGenericTCPClientDisconnectReason::SocketIoctlFailed, saved_errno);
-        return false;
-    }
-
-    if (readable > 0
-     && static_cast<size_t>(readable) < sizeof(TFModbusTCPHeader)
-     && pending_response_payload_used + readable <= TF_MODBUS_TCP_MAX_PAYLOAD_LENGTH) {
-        ssize_t result = receive_response_payload(readable);
-
-        if (result <= 0) {
+            snprintf(error_message, sizeof(error_message), "%s (%d)", strerror(saved_errno), saved_errno);
+            finish_pending_transaction(pending_response.header.transaction_id, TFModbusTCPClientTransactionResult::ReceiveFailed, error_message);
+            disconnect(TFGenericTCPClientDisconnectReason::SocketIoctlFailed, saved_errno);
             return false;
         }
 
-        tf_network_debugfln("() appending trailing data to payload (pending_response.header.frame_length=%u+%zd)",
-                            pending_response.header.frame_length, result);
+        // FIXME: in case the missing response byte would arrive late then this request would be discarded with
+        //        a ResponseFrameLengthMismatch error and the late arriving response byte would be wrongly read as the first
+        //        byte of the next response. in the wild this behavior has not been observed
+        if (readable == 1) {
+            ssize_t result = receive_response_payload(readable);
 
-        pending_response.header.frame_length += result;
+            if (result <= 0) {
+                return false;
+            }
+
+            tf_network_debugfln("() appending trailing data to payload (pending_response.header.frame_length=%u+%zd)",
+                                pending_response.header.frame_length, result);
+
+            pending_response.header.frame_length += result;
+        }
     }
 
     if (pending_transaction == nullptr) {
@@ -569,13 +581,13 @@ bool TFModbusTCPClient::recv_hook()
         uint16_t expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
                                        + tf_network_endof(TFModbusTCPResponsePayload, exception_code);
 
-        if (pending_response.header.frame_length < expected_frame_length) {
-            tf_network_debugfln("() frame length shorter than expected (frame_length=%u expected_frame_length=%u)",
+        if (pending_response.header.frame_length != expected_frame_length) {
+            tf_network_debugfln("() frame length mismatch (frame_length=%u expected_frame_length=%u)",
                                 pending_response.header.frame_length, expected_frame_length);
 
             snprintf(error_message, sizeof(error_message), "Actual frame length is %u, expected is %u", pending_response.header.frame_length, expected_frame_length);
             reset_pending_response();
-            finish_pending_transaction(TFModbusTCPClientTransactionResult::ResponseFrameShorterThanExpected, error_message);
+            finish_pending_transaction(TFModbusTCPClientTransactionResult::ResponseFrameLengthMismatch, error_message);
             return true;
         }
 
@@ -691,20 +703,14 @@ bool TFModbusTCPClient::recv_hook()
         return true;
     }
 
-    if (pending_response.header.frame_length < expected_frame_length) {
-        tf_network_debugfln("() frame length shorter than expected (frame_length=%u expected_frame_length=%u)",
+    if (pending_response.header.frame_length != expected_frame_length) {
+        tf_network_debugfln("() frame length mismatch (frame_length=%u expected_frame_length=%u)",
                             pending_response.header.frame_length, expected_frame_length);
 
         snprintf(error_message, sizeof(error_message), "Actual frame length is %u, expected is %u", pending_response.header.frame_length, expected_frame_length);
         reset_pending_response();
-        finish_pending_transaction(TFModbusTCPClientTransactionResult::ResponseFrameShorterThanExpected, error_message);
+        finish_pending_transaction(TFModbusTCPClientTransactionResult::ResponseFrameLengthMismatch, error_message);
         return true;
-    }
-
-    if (pending_response.header.frame_length > expected_frame_length) {
-        // Intentionally accept too long responses
-        tf_network_debugfln("() accepting excess frame length (excess_frame_length=%u)",
-                            pending_response.header.frame_length - expected_frame_length);
     }
 
     if (expected_byte_count > 0) {
@@ -921,7 +927,6 @@ void TFModbusTCPClient::check_pending_transaction_timeout()
 
 void TFModbusTCPClient::reset_pending_response()
 {
-    pending_response_header_used    = 0;
-    pending_response_header_checked = false;
-    pending_response_payload_used   = 0;
+    pending_response_header_used  = 0;
+    pending_response_payload_used = 0;
 }

@@ -411,16 +411,15 @@ void TFModbusTCPServer::tick()
             tf_network_debugfln("() allocating client for connection (id=%" PRIu64 " client=%p socket_fd=%d peer_address=%s port=%u)",
                                 connection_id, static_cast<void *>(client), socket_fd, peer_address_str, port);
 
-            client->connection_id                  = connection_id;
-            client->socket_fd                      = socket_fd;
-            client->peer_address                   = peer_address;
-            client->port                           = port;
-            client->last_alive                     = now_us();
-            client->pending_request_header_used    = 0;
-            client->pending_request_header_checked = false;
-            client->pending_request_payload_used   = 0;
-            client->next                           = client_sentinel.next;
-            client_sentinel.next                   = client;
+            client->connection_id                = connection_id;
+            client->socket_fd                    = socket_fd;
+            client->peer_address                 = peer_address;
+            client->port                         = port;
+            client->last_alive                   = now_us();
+            client->pending_request_header_used  = 0;
+            client->pending_request_payload_used = 0;
+            client->next                         = client_sentinel.next;
+            client_sentinel.next                 = client;
         }
     }
 
@@ -480,6 +479,7 @@ void TFModbusTCPServer::tick()
         size_t pending_request_header_missing = sizeof(client->pending_request.header) - client->pending_request_header_used;
 
         if (pending_request_header_missing > 0) {
+            // receive missing request header
             ssize_t result = recv(client->socket_fd,
                                   client->pending_request.header.bytes + client->pending_request_header_used,
                                   pending_request_header_missing,
@@ -525,44 +525,44 @@ void TFModbusTCPServer::tick()
             if (pending_request_header_missing > 0) {
                 continue;
             }
+
+            // check request header
+            client->pending_request.header.transaction_id = ntohs(client->pending_request.header.transaction_id);
+            client->pending_request.header.protocol_id    = ntohs(client->pending_request.header.protocol_id);
+            client->pending_request.header.frame_length   = ntohs(client->pending_request.header.frame_length);
+
+            // the spec requires to handle other protocols than Modbus by discarding their requests,
+            // but in the wild a mixed protocol device has never been observed. therefore the simple
+            // solution is choosen to not deal with other protocols than Modbus at all
+            if (client->pending_request.header.protocol_id != 0) {
+                tf_network_debugfln("() disconnecting client due to protocol error, wrong protocol ID (client=%p pending_request.header.protocol_id=%u)",
+                                    static_cast<void *>(client), client->pending_request.header.protocol_id);
+
+                node = nullptr;
+                disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
+                continue;
+            }
+
+            if (client->pending_request.header.frame_length < TF_MODBUS_TCP_MIN_FRAME_LENGTH) {
+                tf_network_debugfln("() disconnecting client due to protocol error, frame length too short (client=%p pending_request.header.frame_length=%u)",
+                                    static_cast<void *>(client), client->pending_request.header.frame_length);
+
+                node = nullptr;
+                disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
+                continue;
+            }
+
+            if (client->pending_request.header.frame_length > TF_MODBUS_TCP_MAX_FRAME_LENGTH) {
+                tf_network_debugfln("() disconnecting client due to protocol error, frame length too long (client=%p pending_request.header.frame_length=%u)",
+                                    static_cast<void *>(client), client->pending_request.header.frame_length);
+
+                node = nullptr;
+                disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
+                continue;
+            }
         }
 
-        uint16_t frame_length = ntohs(client->pending_request.header.frame_length);
-
-        if (!client->pending_request_header_checked) {
-            uint16_t protocol_id  = ntohs(client->pending_request.header.protocol_id);
-
-            if (protocol_id != 0) {
-                tf_network_debugfln("() disconnecting client due to protocol error, wrong protocol ID (client=%p protocol_id=%u)",
-                                    static_cast<void *>(client), protocol_id);
-
-                node = nullptr;
-                disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
-                continue;
-            }
-
-            if (frame_length < TF_MODBUS_TCP_MIN_FRAME_LENGTH) {
-                tf_network_debugfln("() disconnecting client due to protocol error, frame length too short (client=%p frame_length=%u)",
-                                    static_cast<void *>(client), frame_length);
-
-                node = nullptr;
-                disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
-                continue;
-            }
-
-            if (frame_length > TF_MODBUS_TCP_MAX_FRAME_LENGTH) {
-                tf_network_debugfln("() disconnecting client due to protocol error, frame length too long (client=%p frame_length=%u)",
-                                    static_cast<void *>(client), frame_length);
-
-                node = nullptr;
-                disconnect(client, TFModbusTCPServerDisconnectReason::ProtocolError, -1);
-                continue;
-            }
-
-            client->pending_request_header_checked = true;
-        }
-
-        size_t pending_request_payload_missing = frame_length
+        size_t pending_request_payload_missing = client->pending_request.header.frame_length
                                                - TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
                                                - client->pending_request_payload_used;
 
@@ -623,9 +623,9 @@ void TFModbusTCPServer::tick()
                 uint16_t expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
                                                + tf_network_endof(TFModbusTCPRequestPayload, data_count);
 
-                if (frame_length != expected_frame_length) {
-                    tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                                        static_cast<void *>(client), frame_length, expected_frame_length);
+                if (client->pending_request.header.frame_length != expected_frame_length) {
+                    tf_network_debugfln("() frame length mismatch (client=%p pending_request.header.frame_length=%u expected_frame_length=%u)",
+                                        static_cast<void *>(client), client->pending_request.header.frame_length, expected_frame_length);
 
                     exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
                     break;
@@ -670,9 +670,9 @@ void TFModbusTCPServer::tick()
                 uint16_t expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
                                                + tf_network_endof(TFModbusTCPRequestPayload, data_count);
 
-                if (frame_length != expected_frame_length) {
-                    tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                                        static_cast<void *>(client), frame_length, expected_frame_length);
+                if (client->pending_request.header.frame_length != expected_frame_length) {
+                    tf_network_debugfln("() frame length mismatch (client=%p pending_request.header.frame_length=%u expected_frame_length=%u)",
+                                        static_cast<void *>(client), client->pending_request.header.frame_length, expected_frame_length);
 
                     exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
                     break;
@@ -718,9 +718,9 @@ void TFModbusTCPServer::tick()
                 uint16_t expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
                                                + tf_network_endof(TFModbusTCPRequestPayload, data_value);
 
-                if (frame_length != expected_frame_length) {
-                    tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                                        static_cast<void *>(client), frame_length, expected_frame_length);
+                if (client->pending_request.header.frame_length != expected_frame_length) {
+                    tf_network_debugfln("() frame length mismatch (client=%p pending_request.header.frame_length=%u expected_frame_length=%u)",
+                                        static_cast<void *>(client), client->pending_request.header.frame_length, expected_frame_length);
 
                     exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
                     break;
@@ -755,9 +755,9 @@ void TFModbusTCPServer::tick()
                 uint16_t expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
                                                + tf_network_endof(TFModbusTCPRequestPayload, data_value);
 
-                if (frame_length != expected_frame_length) {
-                    tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                                        static_cast<void *>(client), frame_length, expected_frame_length);
+                if (client->pending_request.header.frame_length != expected_frame_length) {
+                    tf_network_debugfln("() frame length mismatch (client=%p pending_request.header.frame_length=%u expected_frame_length=%u)",
+                                        static_cast<void *>(client), client->pending_request.header.frame_length, expected_frame_length);
 
                     exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
                     break;
@@ -790,9 +790,9 @@ void TFModbusTCPServer::tick()
                                           + offsetof(TFModbusTCPRequestPayload, coil_values)
                                           + TF_MODBUS_TCP_MIN_WRITE_COIL_BYTE_COUNT;
 
-                if (frame_length < min_frame_length) {
-                    tf_network_debugfln("() frame length too short (client=%p frame_length=%u min_frame_length=%u)",
-                                        static_cast<void *>(client), frame_length, min_frame_length);
+                if (client->pending_request.header.frame_length < min_frame_length) {
+                    tf_network_debugfln("() frame length too short (client=%p pending_request.header.frame_length=%u min_frame_length=%u)",
+                                        static_cast<void *>(client), client->pending_request.header.frame_length, min_frame_length);
 
                     exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
                     break;
@@ -810,9 +810,9 @@ void TFModbusTCPServer::tick()
                                                    + offsetof(TFModbusTCPRequestPayload, coil_values)
                                                    + client->pending_request.payload.byte_count;
 
-                    if (frame_length != expected_frame_length) {
-                        tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                                            static_cast<void *>(client), frame_length, expected_frame_length);
+                    if (client->pending_request.header.frame_length != expected_frame_length) {
+                        tf_network_debugfln("() frame length mismatch (client=%p pending_request.header.frame_length=%u expected_frame_length=%u)",
+                                            static_cast<void *>(client), client->pending_request.header.frame_length, expected_frame_length);
 
                         exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
                         break;
@@ -852,9 +852,9 @@ void TFModbusTCPServer::tick()
                                           + offsetof(TFModbusTCPRequestPayload, register_values)
                                           + TF_MODBUS_TCP_MIN_WRITE_REGISTER_BYTE_COUNT;
 
-                if (frame_length < min_frame_length) {
-                    tf_network_debugfln("() frame length too short (client=%p frame_length=%u min_frame_length=%u)",
-                                        static_cast<void *>(client), frame_length, min_frame_length);
+                if (client->pending_request.header.frame_length < min_frame_length) {
+                    tf_network_debugfln("() frame length too short (client=%p pending_request.header.frame_length=%u min_frame_length=%u)",
+                                        static_cast<void *>(client), client->pending_request.header.frame_length, min_frame_length);
 
                     exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
                     break;
@@ -872,9 +872,9 @@ void TFModbusTCPServer::tick()
                                                    + offsetof(TFModbusTCPRequestPayload, register_values)
                                                    + client->pending_request.payload.byte_count;
 
-                    if (frame_length != expected_frame_length) {
-                        tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                                            static_cast<void *>(client), frame_length, expected_frame_length);
+                    if (client->pending_request.header.frame_length != expected_frame_length) {
+                        tf_network_debugfln("() frame length mismatch (client=%p pending_request.header.frame_length=%u expected_frame_length=%u)",
+                                            static_cast<void *>(client), client->pending_request.header.frame_length, expected_frame_length);
 
                         exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
                         break;
@@ -915,9 +915,9 @@ void TFModbusTCPServer::tick()
                 uint16_t expected_frame_length = TF_MODBUS_TCP_FRAME_IN_HEADER_LENGTH
                                                + tf_network_endof(TFModbusTCPRequestPayload, or_mask);
 
-                if (frame_length != expected_frame_length) {
-                    tf_network_debugfln("() frame length mismatch (client=%p frame_length=%u expected_frame_length=%u)",
-                                        static_cast<void *>(client), frame_length, expected_frame_length);
+                if (client->pending_request.header.frame_length != expected_frame_length) {
+                    tf_network_debugfln("() frame length mismatch (client=%p pending_request.header.frame_length=%u expected_frame_length=%u)",
+                                        static_cast<void *>(client), client->pending_request.header.frame_length, expected_frame_length);
 
                     exception_code = TFModbusTCPExceptionCode::IllegalDataValue;
                     break;
@@ -961,8 +961,8 @@ void TFModbusTCPServer::tick()
                 client->response.payload.exception_code  = static_cast<uint8_t>(exception_code);
             }
 
-            client->response.header.transaction_id = client->pending_request.header.transaction_id;
-            client->response.header.protocol_id    = client->pending_request.header.protocol_id;
+            client->response.header.transaction_id = htons(client->pending_request.header.transaction_id);
+            client->response.header.protocol_id    = htons(client->pending_request.header.protocol_id);
             client->response.header.frame_length   = htons(client->response.header.frame_length);
             client->response.header.unit_id        = client->pending_request.header.unit_id;
 
@@ -978,9 +978,8 @@ void TFModbusTCPServer::tick()
             }
         }
 
-        client->pending_request_header_used    = 0;
-        client->pending_request_header_checked = false;
-        client->pending_request_payload_used   = 0;
+        client->pending_request_header_used  = 0;
+        client->pending_request_payload_used = 0;
     }
 
     client_sentinel.next = finished_head;

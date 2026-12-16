@@ -378,6 +378,18 @@ static void test_read_registers(TestServer &server, uint16_t port)
 
     c.send(frame(3, 1, cat({{0x03}, u16(0), u16(TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT)})));
     CHECK_RESPONSE(c, frame(3, 1, cat({{0x03, TF_MODBUS_TCP_MAX_READ_REGISTER_BYTE_COUNT}, values})));
+
+    // The non-significant unit IDs 0 and 0xFF are passed on and echoed as well
+    c.send(frame(0x0000, 0x00, cat({{0x03}, u16(1), u16(1)})));
+    CHECK_RESPONSE(c, frame(0x0000, 0x00, cat({{0x03, 0x02}, u16(1)})));
+
+    c.send(frame(0xFFFF, 0xFF, cat({{0x03}, u16(2), u16(1)})));
+    CHECK_RESPONSE(c, frame(0xFFFF, 0xFF, cat({{0x03, 0x02}, u16(2)})));
+
+    if (CHECK(server.requests.size() == 5)) {
+        CHECK(server.requests[3].unit_id == 0x00);
+        CHECK(server.requests[4].unit_id == 0xFF);
+    }
 }
 
 static void test_read_coils(TestServer &server, uint16_t port)
@@ -668,12 +680,20 @@ static void test_force_timeout(TestServer &server, uint16_t port)
 
 static void test_protocol_errors(TestServer &server, uint16_t port)
 {
+    // Protocols other than Modbus are not supported
     {
         TestConnection c(server, port);
         c.send(frame_raw(1, 1, 6, 1, cat({{0x03}, u16(0), u16(1)})));
         CHECK(c.closed_without_response());
     }
 
+    {
+        TestConnection c(server, port);
+        c.send(frame_raw(1, 0xFFFF, 6, 1, cat({{0x06}, u16(0), u16(1)})));
+        CHECK(c.closed_without_response());
+    }
+
+    // An invalid frame length breaks the framing
     {
         TestConnection c(server, port);
         c.send(frame_raw(1, 0, 0, 1, {}));
@@ -692,7 +712,20 @@ static void test_protocol_errors(TestServer &server, uint16_t port)
         CHECK(c.closed_without_response());
     }
 
-    CHECK(server.count_disconnect_reasons(TFModbusTCPServerDisconnectReason::ProtocolError) == 4);
+    {
+        TestConnection c(server, port);
+        c.send(frame_raw(1, 0, UINT16_MAX, 1, {}));
+        CHECK(c.closed_without_response());
+    }
+
+    // The protocol ID is checked before the frame length
+    {
+        TestConnection c(server, port);
+        c.send(frame_raw(1, 1, 0, 1, {}));
+        CHECK(c.closed_without_response());
+    }
+
+    CHECK(server.count_disconnect_reasons(TFModbusTCPServerDisconnectReason::ProtocolError) == 7);
 
     // The longest valid frame length is accepted
     {

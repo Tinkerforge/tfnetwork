@@ -63,7 +63,7 @@ enum class TFModbusTCPClientTransactionResult
     ResponseDataCountMismatch,
     ResponseAndMaskMismatch,
     ResponseOrMaskMismatch,
-    ResponseFrameShorterThanExpected,
+    ResponseFrameLengthMismatch,
     ResponseExceptionCodeUnknown,
 };
 
@@ -121,7 +121,6 @@ private:
     TFModbusTCPClientTransaction *scheduled_transaction_head = nullptr;
     TFModbusTCPResponse pending_response;
     size_t pending_response_header_used                      = 0;
-    bool pending_response_header_checked                     = false;
     size_t pending_response_payload_used                     = 0;
 };
 

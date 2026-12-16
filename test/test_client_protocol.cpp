@@ -1060,11 +1060,79 @@ static void test_exception_responses()
         ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, {0x83, code}, TR::ResponseExceptionCodeUnknown);
     }
 
-    // Exception code missing
-    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, {0x83}, TR::ResponseFrameShorterThanExpected);
+    // An exception response PDU is exactly function code and exception code
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, {0x83}, TR::ResponseFrameLengthMismatch);
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, {0x83, 0x02, 0x00}, TR::ResponseFrameLengthMismatch);
 
     CHECK(registers[0] == 0xDEAD);
     CHECK(f.client.get_connection_status() == CS::Connected);
+    CHECK(f.disconnect_reasons.empty());
+
+    // The connection is still in sync
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, cat({{0x03, 0x02}, u16(1)}), TR::Success);
+    CHECK(registers[0] == 1);
+}
+
+// The Sungrow WiNet-S sends exception responses with a frame length of 2
+// instead of 3, the exception code follows directly after the frame
+static void test_short_exception_response()
+{
+    uint16_t registers[1] = {0xDEAD};
+    Bytes request_pdu = cat({{0x03}, u16(0), u16(1)});
+
+    // Matching transaction
+    {
+        Fixture f;
+
+        if (!CHECK(f.connect())) {
+            return;
+        }
+
+        Result &r = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+        uint16_t transaction_id = EXPECT_REQUEST(f, 1, request_pdu);
+
+        f.respond(frame_raw(transaction_id, 0, 2, 1, {0x83, 0x02}));
+        CHECK_RESULT(f, r, TR::ModbusIllegalDataAddress);
+
+        ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, cat({{0x03, 0x02}, u16(1)}), TR::Success);
+        CHECK(registers[0] == 1);
+        CHECK(f.disconnect_reasons.empty());
+    }
+
+    // Unknown transaction ID, the exception code has to be consumed anyway
+    {
+        Fixture f;
+
+        if (!CHECK(f.connect())) {
+            return;
+        }
+
+        f.respond(frame_raw(0x4242, 0, 2, 1, {0x83, 0x02}));
+        f.pump(50_ms);
+
+        ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, cat({{0x03, 0x02}, u16(2)}), TR::Success);
+        CHECK(registers[0] == 2);
+        CHECK(f.disconnect_reasons.empty());
+    }
+
+    // Unit ID mismatch, the exception code has to be consumed anyway
+    {
+        Fixture f;
+
+        if (!CHECK(f.connect())) {
+            return;
+        }
+
+        Result &r = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+        uint16_t transaction_id = EXPECT_REQUEST(f, 1, request_pdu);
+
+        f.respond(frame_raw(transaction_id, 0, 2, 2, {0x83, 0x02}));
+        CHECK_RESULT(f, r, TR::ResponseUnitIDMismatch);
+
+        ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, cat({{0x03, 0x02}, u16(3)}), TR::Success);
+        CHECK(registers[0] == 3);
+        CHECK(f.disconnect_reasons.empty());
+    }
 }
 
 static void test_response_mismatches()
@@ -1089,19 +1157,19 @@ static void test_response_mismatches()
     ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x04, 0x04}, u16(1), u16(2)}), TR::ResponseFunctionCodeMismatch);
     ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, {0x84, 0x02}, TR::ResponseFunctionCodeMismatch);
     ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x03, 0x02}, u16(1), u16(2)}), TR::ResponseByteCountMismatch);
-    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x03, 0x04}, u16(1)}), TR::ResponseFrameShorterThanExpected);
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x03, 0x04}, u16(1)}), TR::ResponseFrameLengthMismatch);
+
+    // The response PDU length is defined by the request, excess bytes are not accepted
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x03, 0x04}, u16(1), u16(2), {0x00, 0x00}}), TR::ResponseFrameLengthMismatch);
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x03, 0x06}, u16(1), u16(2), u16(3)}), TR::ResponseFrameLengthMismatch);
 
     CHECK(registers[0] == 0xDEAD && registers[1] == 0xDEAD);
-
-    // Excess bytes within the frame are accepted
-    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x03, 0x04}, u16(1), u16(2), {0x00, 0x00}}), TR::Success);
-
-    CHECK(registers[0] == 1 && registers[1] == 2);
 
     uint8_t coils[2] = {0xEE, 0xEE};
 
     ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x01, 0xFF, 0xFF}, TR::ResponseByteCountMismatch);
-    ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x02, 0xFF}, TR::ResponseFrameShorterThanExpected);
+    ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x02, 0xFF}, TR::ResponseFrameLengthMismatch);
+    ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x02, 0xFF, 0x01, 0x00}, TR::ResponseFrameLengthMismatch);
 
     CHECK(coils[0] == 0xEE && coils[1] == 0xEE);
 
@@ -1110,24 +1178,29 @@ static void test_response_mismatches()
 
     ROUND_TRIP(f, 1, FC::WriteSingleCoil, 20, 1, &on, coil_pdu, cat({{0x05}, u16(21), u16(0xFF00)}), TR::ResponseStartAddressMismatch);
     ROUND_TRIP(f, 1, FC::WriteSingleCoil, 20, 1, &on, coil_pdu, cat({{0x05}, u16(20), u16(0x0000)}), TR::ResponseDataValueMismatch);
-    ROUND_TRIP(f, 1, FC::WriteSingleCoil, 20, 1, &on, coil_pdu, cat({{0x05}, u16(20)}), TR::ResponseFrameShorterThanExpected);
+    ROUND_TRIP(f, 1, FC::WriteSingleCoil, 20, 1, &on, coil_pdu, cat({{0x05}, u16(20)}), TR::ResponseFrameLengthMismatch);
+    ROUND_TRIP(f, 1, FC::WriteSingleCoil, 20, 1, &on, coil_pdu, cat({coil_pdu, {0x00}}), TR::ResponseFrameLengthMismatch);
 
     uint16_t value = 0xABCD;
     Bytes register_pdu = cat({{0x06}, u16(30), u16(0xABCD)});
 
     ROUND_TRIP(f, 1, FC::WriteSingleRegister, 30, 1, &value, register_pdu, cat({{0x06}, u16(31), u16(0xABCD)}), TR::ResponseStartAddressMismatch);
     ROUND_TRIP(f, 1, FC::WriteSingleRegister, 30, 1, &value, register_pdu, cat({{0x06}, u16(30), u16(0xABCE)}), TR::ResponseDataValueMismatch);
+    ROUND_TRIP(f, 1, FC::WriteSingleRegister, 30, 1, &value, register_pdu, cat({register_pdu, {0x00}}), TR::ResponseFrameLengthMismatch);
 
     uint16_t write_registers[2] = {1, 2};
     Bytes write_pdu = cat({{0x10}, u16(40), u16(2), {0x04}, u16(1), u16(2)});
 
     ROUND_TRIP(f, 1, FC::WriteMultipleRegisters, 40, 2, write_registers, write_pdu, cat({{0x10}, u16(41), u16(2)}), TR::ResponseStartAddressMismatch);
     ROUND_TRIP(f, 1, FC::WriteMultipleRegisters, 40, 2, write_registers, write_pdu, cat({{0x10}, u16(40), u16(3)}), TR::ResponseDataCountMismatch);
+    ROUND_TRIP(f, 1, FC::WriteMultipleRegisters, 40, 2, write_registers, write_pdu, cat({{0x10}, u16(40)}), TR::ResponseFrameLengthMismatch);
+    ROUND_TRIP(f, 1, FC::WriteMultipleRegisters, 40, 2, write_registers, write_pdu, write_pdu, TR::ResponseFrameLengthMismatch);
 
     uint8_t write_coils[1] = {0x01};
     Bytes write_coils_pdu = cat({{0x0F}, u16(50), u16(1), {0x01, 0x01}});
 
     ROUND_TRIP(f, 1, FC::WriteMultipleCoils, 50, 1, write_coils, write_coils_pdu, cat({{0x0F}, u16(50), u16(2)}), TR::ResponseDataCountMismatch);
+    ROUND_TRIP(f, 1, FC::WriteMultipleCoils, 50, 1, write_coils, write_coils_pdu, write_coils_pdu, TR::ResponseFrameLengthMismatch);
 
     uint16_t masks[2] = {0xF0F0, 0x0A0A};
     Bytes mask_pdu = cat({{0x16}, u16(60), u16(0xF0F0), u16(0x0A0A)});
@@ -1135,10 +1208,16 @@ static void test_response_mismatches()
     ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(61), u16(0xF0F0), u16(0x0A0A)}), TR::ResponseStartAddressMismatch);
     ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(60), u16(0xF0F1), u16(0x0A0A)}), TR::ResponseAndMaskMismatch);
     ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(60), u16(0xF0F0), u16(0x0A0B)}), TR::ResponseOrMaskMismatch);
+    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(60), u16(0xF0F0)}), TR::ResponseFrameLengthMismatch);
+    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({mask_pdu, {0x00}}), TR::ResponseFrameLengthMismatch);
 
     // None of this is a reason to disconnect
     CHECK(f.client.get_connection_status() == CS::Connected);
     CHECK(f.disconnect_reasons.empty());
+
+    // The connection is still in sync
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x03, 0x04}, u16(1), u16(2)}), TR::Success);
+    CHECK(registers[0] == 1 && registers[1] == 2);
 }
 
 static void test_partial_responses()
@@ -1185,26 +1264,55 @@ static void test_partial_responses()
 
 static void test_trailing_bytes()
 {
-    Fixture f;
-
-    if (!CHECK(f.connect())) {
-        return;
-    }
-
     uint16_t registers[1] = {0};
     Bytes request_pdu = cat({{0x03}, u16(0), u16(1)});
 
-    // Fewer trailing bytes than a header are dropped together with the frame
-    Result &r1 = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
-    uint16_t transaction_id_1 = EXPECT_REQUEST(f, 1, request_pdu);
+    // Frames are delimited by the length field only. Bytes following a frame
+    // belong to the next frame, even if they arrive together with this frame
+    {
+        Fixture f;
 
-    f.respond(cat({frame(transaction_id_1, 1, cat({{0x03, 0x02}, u16(7)})), {0x00, 0x00}}));
-    CHECK_RESULT(f, r1, TR::Success);
-    CHECK(registers[0] == 7);
+        if (!CHECK(f.connect())) {
+            return;
+        }
 
-    // The connection is still in sync
-    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, cat({{0x03, 0x02}, u16(8)}), TR::Success);
-    CHECK(registers[0] == 8);
+        Result &r1 = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+        uint16_t transaction_id_1 = EXPECT_REQUEST(f, 1, request_pdu);
+        Result &r2 = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+        uint16_t transaction_id_2 = static_cast<uint16_t>(transaction_id_1 + 1);
+        Bytes response_2 = frame(transaction_id_2, 1, cat({{0x03, 0x02}, u16(8)}));
+
+        f.respond(cat({frame(transaction_id_1, 1, cat({{0x03, 0x02}, u16(7)})), Bytes(response_2.begin(), response_2.begin() + 2)}));
+        CHECK_RESULT(f, r1, TR::Success);
+        CHECK(registers[0] == 7);
+
+        CHECK(EXPECT_REQUEST(f, 1, request_pdu) == transaction_id_2);
+
+        f.respond(Bytes(response_2.begin() + 2, response_2.end()));
+        CHECK_RESULT(f, r2, TR::Success);
+        CHECK(registers[0] == 8);
+        CHECK(f.disconnect_reasons.empty());
+    }
+
+    // Garbage following a frame is parsed as the next header
+    {
+        Fixture f;
+
+        if (!CHECK(f.connect())) {
+            return;
+        }
+
+        Result &r = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+        uint16_t transaction_id = EXPECT_REQUEST(f, 1, request_pdu);
+
+        f.respond(cat({frame(transaction_id, 1, cat({{0x03, 0x02}, u16(9)})), Bytes(TF_MODBUS_TCP_HEADER_LENGTH, 0x00)}));
+        CHECK_RESULT(f, r, TR::Success);
+        CHECK(registers[0] == 9);
+
+        CHECK(f.wait_peer_closed());
+        CHECK(f.disconnect_reasons == std::vector<DR>{DR::ProtocolError});
+        CHECK(f.client.get_connection_status() == CS::Disconnected);
+    }
 }
 
 static void test_unsolicited_response()
@@ -1236,6 +1344,8 @@ static void test_protocol_errors()
     uint16_t registers[1] = {0};
     Bytes request_pdu = cat({{0x03}, u16(0), u16(1)});
 
+    // Protocols other than Modbus are not supported. An invalid frame length
+    // breaks the framing. The protocol ID is checked before the frame length
     struct Case
     {
         uint16_t protocol_id;
@@ -1244,10 +1354,13 @@ static void test_protocol_errors()
     };
 
     const Case cases[] = {
-        {1, 6,                                  TR::Aborted},
-        {0, 0,                                  TR::ResponseFrameShorterThanMinimum},
-        {0, 1,                                  TR::ResponseFrameShorterThanMinimum},
-        {0, TF_MODBUS_TCP_MAX_FRAME_LENGTH + 1, TR::ResponseFrameLongerThanMaximum},
+        {1,      6,                                  TR::Aborted},
+        {0xFFFF, 6,                                  TR::Aborted},
+        {1,      0,                                  TR::Aborted},
+        {0,      0,                                  TR::ResponseFrameShorterThanMinimum},
+        {0,      1,                                  TR::ResponseFrameShorterThanMinimum},
+        {0,      TF_MODBUS_TCP_MAX_FRAME_LENGTH + 1, TR::ResponseFrameLongerThanMaximum},
+        {0,      UINT16_MAX,                         TR::ResponseFrameLongerThanMaximum},
     };
 
     for (const Case &c : cases) {
@@ -1270,7 +1383,8 @@ static void test_protocol_errors()
         CHECK(f.wait_peer_closed());
     }
 
-    // The longest valid frame length is accepted
+    // The longest valid frame is received completely. No supported response
+    // is that long, but the framing has to stay intact
     {
         Fixture f;
 
@@ -1280,10 +1394,14 @@ static void test_protocol_errors()
 
         ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu,
                    cat({{0x03, 0x02}, u16(5), Bytes(TF_MODBUS_TCP_MAX_PAYLOAD_LENGTH - 4, 0x00)}),
-                   TR::Success);
+                   TR::ResponseFrameLengthMismatch);
 
-        CHECK(registers[0] == 5);
+        CHECK(registers[0] == 0);
         CHECK(f.client.get_connection_status() == CS::Connected);
+        CHECK(f.disconnect_reasons.empty());
+
+        ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu, cat({{0x03, 0x02}, u16(5)}), TR::Success);
+        CHECK(registers[0] == 5);
     }
 }
 
@@ -1423,6 +1541,7 @@ int main(int argc, char **argv)
     RUN(test_queue_limit);
     RUN(test_timeout);
     RUN(test_exception_responses);
+    RUN(test_short_exception_response);
     RUN(test_response_mismatches);
     RUN(test_partial_responses);
     RUN(test_trailing_bytes);
