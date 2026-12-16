@@ -559,6 +559,16 @@ bool TFModbusTCPClient::recv_hook()
         return true;
     }
 
+    // the spec is inconsistent: https://www.modbus.org/file/secure/messagingimplementationguide.pdf
+    //
+    // client §4.4.1.3: For a directly connected server, the TCP connection identifies the device,
+    //                  so the response Unit ID is insignificant and "must be discarded." Behind a
+    //                  gateway, the Unit ID identifies the downstream device and is meaningful.
+    //
+    // server §4.4.2.5: Copy the Unit ID from the request into the response.
+    //
+    // the server is required to always copy the unit ID from the request to the response. this means
+    // this can always be checked, even if the unit ID is considered insignificant by the spec
     if (pending_transaction->unit_id != pending_response.header.unit_id) {
         tf_network_debugfln("() unit ID mismatch (pending_response.header.unit_id=%u pending_transaction->unit_id=%u)",
                             pending_response.header.unit_id, pending_transaction->unit_id);
