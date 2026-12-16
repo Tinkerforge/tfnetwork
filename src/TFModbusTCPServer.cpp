@@ -655,7 +655,8 @@ void TFModbusTCPServer::tick()
                                                       data_count,
                                                       client->response.payload.coil_values);
 
-                    if ((data_count % 8) != 0) {
+                    if (exception_code == TFModbusTCPExceptionCode::Success
+                     && (data_count % 8) != 0) {
                         client->response.payload.coil_values[client->response.payload.byte_count - 1] &= (1u << (data_count % 8)) - 1;
                     }
                 }
@@ -701,7 +702,8 @@ void TFModbusTCPServer::tick()
                                                       data_count,
                                                       client->response.payload.register_values);
 
-                    if (register_byte_order == TFModbusTCPByteOrder::Host) {
+                    if (exception_code == TFModbusTCPExceptionCode::Success
+                     && register_byte_order == TFModbusTCPByteOrder::Host) {
                         for (size_t i = 0; i < data_count; ++i) {
                             client->response.payload.register_values[i] = htons(client->response.payload.register_values[i]);
                         }
