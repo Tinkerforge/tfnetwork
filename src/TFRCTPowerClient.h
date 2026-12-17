@@ -40,6 +40,7 @@ enum class TFRCTPowerClientTransactionResult
     ReceiveFailed,
     Timeout,
     ChecksumMismatch,
+    LengthMismatch,
 };
 
 const char *get_tf_rct_power_client_transaction_result_name(TFRCTPowerClientTransactionResult result);
@@ -59,13 +60,16 @@ class TFRCTPowerClient final : public TFGenericTCPClient
 public:
     TFRCTPowerClient() {}
 
-    void read(uint32_t id, micros_t timeout, TFRCTPowerClientTransactionCallback &&callback);
+    // the response doesn't carry the value type. only use this for IDs of type float,
+    // a response with a value that is not 4 bytes long fails with LengthMismatch
+    void read_float(uint32_t id, micros_t timeout, TFRCTPowerClientTransactionCallback &&callback);
 
 private:
     void close_hook() override;
     void tick_hook() override;
     bool recv_hook() override;
 
+    void append_pending_response(uint8_t byte);
     void finish_pending_transaction(TFRCTPowerClientTransactionResult result, float value);
     void finish_all_transactions(TFRCTPowerClientTransactionResult result);
     void check_pending_transaction_timeout();
@@ -76,8 +80,11 @@ private:
     TFRCTPowerClientTransaction *scheduled_transaction_head = nullptr;
     bool wait_for_start                                     = true;
     bool escape_pending                                     = false;
-    uint8_t pending_response[12];
-    size_t pending_response_used                            = 0;
+    uint8_t pending_response[11]; // command, 1 or 2 length bytes, ID, first 4 value bytes
+    size_t pending_response_used                            = 0; // unescaped bytes of the frame received so far
+    size_t pending_response_length                          = 0; // 0 until the length field was received
+    uint16_t pending_response_actual_checksum               = 0xFFFF;
+    uint16_t pending_response_expected_checksum             = 0;
     uint32_t bootloader_magic_number                        = 0;
     micros_t bootloader_last_detected                       = 0_s;
 };
@@ -87,9 +94,9 @@ class TFRCTPowerSharedClient final : public TFGenericTCPSharedClient
 public:
     TFRCTPowerSharedClient(TFRCTPowerClient *client_) : TFGenericTCPSharedClient(client_), client(client_) {}
 
-    void read(uint32_t id, micros_t timeout, TFRCTPowerClientTransactionCallback &&callback)
+    void read_float(uint32_t id, micros_t timeout, TFRCTPowerClientTransactionCallback &&callback)
     {
-        client->read(id, timeout, std::move(callback));
+        client->read_float(id, timeout, std::move(callback));
     }
 
 private:

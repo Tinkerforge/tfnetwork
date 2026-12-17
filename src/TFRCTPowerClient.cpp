@@ -21,32 +21,52 @@
 
 #include <math.h>
 #include <errno.h>
+#include <string.h>
 #include <lwip/sockets.h>
 
 #include "TFNetwork.h"
 
+#define RCT_POWER_COMMAND_READ          0x01
+#define RCT_POWER_COMMAND_RESPONSE      0x05
+#define RCT_POWER_COMMAND_LONG_RESPONSE 0x06
+
 static const char *class_name = "TFRCTPowerClient";
 
-static uint16_t crc16ccitt(uint8_t *buffer, size_t length)
+static uint16_t crc16ccitt_update(uint16_t checksum, uint8_t byte)
 {
-    uint32_t checksum = 0xFFFF;
+    for (size_t k = 0; k < 8; ++k) {
+        bool bit = ((byte >> (7 - k)) & 1) == 1;
+        bool c15 = ((checksum >> 15) & 1) == 1;
 
-    for (size_t i = 0; i < length; ++i) {
-        for (size_t k = 0; k < 8; ++k) {
-            bool bit = (buffer[i] >> (7 - k) & 1) == 1;
-            bool c15 = ((checksum >> 15) & 1) == 1;
+        checksum <<= 1;
 
-            checksum <<= 1;
-
-            if (c15 ^ bit) {
-                checksum ^= 0x1021;
-            }
+        if (c15 ^ bit) {
+            checksum ^= 0x1021;
         }
-
-        checksum &= 0xFFFF;
     }
 
-    return checksum & 0xFFFF;
+    return checksum;
+}
+
+// an odd number of bytes is padded with a zero byte
+static uint16_t crc16ccitt(const uint8_t *buffer, size_t length)
+{
+    uint16_t checksum = 0xFFFF;
+
+    for (size_t i = 0; i < length; ++i) {
+        checksum = crc16ccitt_update(checksum, buffer[i]);
+    }
+
+    if ((length & 1) != 0) {
+        checksum = crc16ccitt_update(checksum, 0);
+    }
+
+    return checksum;
+}
+
+static size_t get_header_length(uint8_t command)
+{
+    return command == RCT_POWER_COMMAND_LONG_RESPONSE ? 3 : 2;
 }
 
 const char *get_tf_rct_power_client_transaction_result_name(TFRCTPowerClientTransactionResult result)
@@ -81,12 +101,15 @@ const char *get_tf_rct_power_client_transaction_result_name(TFRCTPowerClientTran
 
     case TFRCTPowerClientTransactionResult::ChecksumMismatch:
         return "ChecksumMismatch";
+
+    case TFRCTPowerClientTransactionResult::LengthMismatch:
+        return "LengthMismatch";
     }
 
     return "<Unknown>";
 }
 
-void TFRCTPowerClient::read(uint32_t id, micros_t timeout, TFRCTPowerClientTransactionCallback &&callback)
+void TFRCTPowerClient::read_float(uint32_t id, micros_t timeout, TFRCTPowerClientTransactionCallback &&callback)
 {
     if (!callback) {
         tf_network_debugfln("(...) callback=nullptr");
@@ -148,14 +171,14 @@ void TFRCTPowerClient::tick_hook()
 
         uint8_t request[8];
 
-        request[0] = 1; // command: read
+        request[0] = RCT_POWER_COMMAND_READ;
         request[1] = 4; // length
         request[2] = (uint8_t)((pending_transaction->id >> 24) & 0xFF);
         request[3] = (uint8_t)((pending_transaction->id >> 16) & 0xFF);
         request[4] = (uint8_t)((pending_transaction->id >>  8) & 0xFF);
         request[5] = (uint8_t)((pending_transaction->id >>  0) & 0xFF);
 
-        uint32_t checksum = crc16ccitt(request, 6);
+        uint16_t checksum = crc16ccitt(request, 6);
 
         request[6] = (checksum >> 8) & 0xFF;
         request[7] = (checksum >> 0) & 0xFF;
@@ -183,7 +206,7 @@ bool TFRCTPowerClient::recv_hook()
 {
     micros_t deadline = calculate_deadline(10_ms);
 
-    while (sizeof(pending_response) - pending_response_used > 0) {
+    while (pending_response_length == 0 || pending_response_used < pending_response_length) {
         if (deadline_elapsed(deadline)) {
             return true;
         }
@@ -220,7 +243,7 @@ bool TFRCTPowerClient::recv_hook()
             escape_pending = false;
 
             if (!wait_for_start) {
-                pending_response[pending_response_used++] = received_byte;
+                append_pending_response(received_byte);
             }
         }
         else if (received_byte == '-') {
@@ -229,66 +252,103 @@ bool TFRCTPowerClient::recv_hook()
         else if (received_byte == '+') {
             if (wait_for_start) {
                 tf_network_debugfln("() received expected start byte");
-                wait_for_start = false;
             }
             else {
                 tf_network_debugfln("() received unexpected start byte, starting new response");
-                pending_response_used = 0;
             }
+
+            reset_pending_response();
+            wait_for_start = false;
         }
         else if (!wait_for_start) {
-            pending_response[pending_response_used++] = received_byte;
-        }
-
-        if (pending_response_used == 1 && pending_response[0] != 5) {
-            tf_network_debugfln("() received response with unexpected command %u, ignoring response", pending_response[0]);
-            reset_pending_response();
-        }
-        else if (pending_response_used == 2 && pending_response[1] != 8) {
-            tf_network_debugfln("() received response with unexpected length %u, ignoring response", pending_response[1]);
-            reset_pending_response();
+            append_pending_response(received_byte);
         }
     }
 
-    uint32_t id = ((uint32_t)pending_response[2] << 24) |
-                  ((uint32_t)pending_response[3] << 16) |
-                  ((uint32_t)pending_response[4] <<  8) |
-                  ((uint32_t)pending_response[5] <<  0);
+    uint8_t command      = pending_response[0];
+    size_t header_length = get_header_length(command);
+    size_t value_length  = pending_response_length - header_length - 4 - 2;
+    uint32_t id          = ((uint32_t)pending_response[header_length + 0] << 24) |
+                           ((uint32_t)pending_response[header_length + 1] << 16) |
+                           ((uint32_t)pending_response[header_length + 2] <<  8) |
+                           ((uint32_t)pending_response[header_length + 3] <<  0);
+
+    // an odd number of bytes is padded with a zero byte
+    if (((pending_response_length - 2) & 1) != 0) {
+        pending_response_actual_checksum = crc16ccitt_update(pending_response_actual_checksum, 0);
+    }
+
+    uint16_t actual_checksum   = pending_response_actual_checksum;
+    uint16_t expected_checksum = pending_response_expected_checksum;
+
+    reset_pending_response();
 
     if (pending_transaction == nullptr || pending_transaction->id != id) {
-        reset_pending_response();
+        tf_network_debugfln("() received response for unexpected ID 0x%08x, ignoring response", id);
         return true;
     }
 
-    uint16_t actual_checksum   = crc16ccitt(pending_response, pending_response_used - 2);
-    uint16_t expected_checksum = ((uint16_t)pending_response[pending_response_used - 2] << 8) | pending_response[pending_response_used - 1];
-
     if (actual_checksum != expected_checksum) {
-        tf_network_debugfln("() received response [%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x] for ID 0x%08x with checksum mismatch (actual=0x%04x expected=0x%04x), ignoring response",
-                            pending_response[0], pending_response[1], pending_response[2], pending_response[3], pending_response[4], pending_response[5],
-                            pending_response[6], pending_response[7], pending_response[8], pending_response[9], pending_response[10], pending_response[11],
+        tf_network_debugfln("() received response for ID 0x%08x with checksum mismatch (actual=0x%04x expected=0x%04x)",
                             id, actual_checksum, expected_checksum);
 
-        reset_pending_response();
         finish_pending_transaction(TFRCTPowerClientTransactionResult::ChecksumMismatch, NAN);
         return true;
     }
 
-    union {
-        float value;
-        uint8_t bytes[4];
-    } u;
+    if (command != RCT_POWER_COMMAND_RESPONSE || value_length != 4) {
+        tf_network_debugfln("() received response for ID 0x%08x with command %u and %zu value bytes, expected a float", id, command, value_length);
 
-    u.bytes[0] = pending_response[6 + 3];
-    u.bytes[1] = pending_response[6 + 2];
-    u.bytes[2] = pending_response[6 + 1];
-    u.bytes[3] = pending_response[6 + 0];
+        finish_pending_transaction(TFRCTPowerClientTransactionResult::LengthMismatch, NAN);
+        return true;
+    }
 
-    tf_network_debugfln("() received response for ID 0x%08x with value %f", id, u.value);
+    uint32_t bits = ((uint32_t)pending_response[header_length + 4] << 24) |
+                    ((uint32_t)pending_response[header_length + 5] << 16) |
+                    ((uint32_t)pending_response[header_length + 6] <<  8) |
+                    ((uint32_t)pending_response[header_length + 7] <<  0);
+    float value;
 
-    reset_pending_response();
-    finish_pending_transaction(TFRCTPowerClientTransactionResult::Success, u.value);
+    memcpy(&value, &bits, sizeof(value));
+
+    tf_network_debugfln("() received response for ID 0x%08x with value %f", id, static_cast<double>(value));
+
+    finish_pending_transaction(TFRCTPowerClientTransactionResult::Success, value);
     return true;
+}
+
+void TFRCTPowerClient::append_pending_response(uint8_t byte)
+{
+    size_t index = pending_response_used++;
+
+    if (index < sizeof(pending_response)) {
+        pending_response[index] = byte;
+    }
+
+    if (pending_response_length == 0 || index < pending_response_length - 2) {
+        pending_response_actual_checksum = crc16ccitt_update(pending_response_actual_checksum, byte);
+    }
+    else {
+        pending_response_expected_checksum = (uint16_t)((pending_response_expected_checksum << 8) | byte);
+    }
+
+    if (index == 0) {
+        if (byte != RCT_POWER_COMMAND_RESPONSE && byte != RCT_POWER_COMMAND_LONG_RESPONSE) {
+            tf_network_debugfln("() received response with unexpected command %u, ignoring response", byte);
+            reset_pending_response();
+        }
+    }
+    else if (index + 1 == get_header_length(pending_response[0])) {
+        size_t length = pending_response[0] == RCT_POWER_COMMAND_LONG_RESPONSE ? ((size_t)pending_response[1] << 8) | pending_response[2] : pending_response[1];
+
+        if (length < 4) {
+            tf_network_debugfln("() received response with length %zu that is too short for an ID, ignoring response", length);
+            reset_pending_response();
+        }
+        else {
+            pending_response_length = index + 1 + length + 2;
+        }
+    }
 }
 
 void TFRCTPowerClient::finish_pending_transaction(TFRCTPowerClientTransactionResult result, float value)
@@ -334,6 +394,9 @@ void TFRCTPowerClient::check_pending_transaction_timeout()
 
 void TFRCTPowerClient::reset_pending_response()
 {
-    wait_for_start        = true;
-    pending_response_used = 0;
+    wait_for_start                     = true;
+    pending_response_used              = 0;
+    pending_response_length            = 0;
+    pending_response_actual_checksum   = 0xFFFF;
+    pending_response_expected_checksum = 0;
 }
