@@ -21,6 +21,11 @@
 // server runs in-process on the loopback interface and is fed raw frames over
 // plain sockets. Exits with 0 if all checks passed, 1 otherwise.
 //
+// The expectations follow the MODBUS Application Protocol Specification
+// V1.1b3 and the MODBUS Messaging on TCP/IP Implementation Guide V1.0b. Where
+// the server deliberately deviates from these specifications, the check is
+// marked "SPEC DEVIATION".
+//
 // Usage: ./test_server_protocol [port]   (default: OS-assigned loopback ports)
 
 #include <errno.h>
@@ -40,6 +45,20 @@
 using FC = TFModbusTCPFunctionCode;
 using EC = TFModbusTCPExceptionCode;
 using Bytes = std::vector<uint8_t>;
+
+// Limits as defined by the specifications. They are deliberately independent
+// of the TF_MODBUS_TCP_* constants, so that wrong constants are detected
+constexpr size_t SPEC_MBAP_HEADER_LENGTH         = 7;    // Implementation Guide 3.1.3
+constexpr uint16_t SPEC_MAX_PDU_LENGTH           = 253;  // Application Protocol 4.1
+constexpr uint16_t SPEC_MAX_MBAP_LENGTH          = 254;  // unit ID + PDU, Implementation Guide 3.1.3
+constexpr uint16_t SPEC_MAX_READ_COIL_COUNT      = 2000; // Application Protocol 6.1, 6.2
+constexpr uint16_t SPEC_MAX_READ_REGISTER_COUNT  = 125;  // Application Protocol 6.3, 6.4
+constexpr uint16_t SPEC_MAX_WRITE_COIL_COUNT     = 1968; // Application Protocol 6.11
+constexpr uint16_t SPEC_MAX_WRITE_REGISTER_COUNT = 123;  // Application Protocol 6.12
+constexpr uint8_t SPEC_MAX_READ_COIL_BYTE_COUNT      = (SPEC_MAX_READ_COIL_COUNT + 7) / 8;
+constexpr uint8_t SPEC_MAX_READ_REGISTER_BYTE_COUNT  = SPEC_MAX_READ_REGISTER_COUNT * 2;
+constexpr uint8_t SPEC_MAX_WRITE_COIL_BYTE_COUNT     = (SPEC_MAX_WRITE_COIL_COUNT + 7) / 8;
+constexpr uint8_t SPEC_MAX_WRITE_REGISTER_BYTE_COUNT = SPEC_MAX_WRITE_REGISTER_COUNT * 2;
 
 static int check_count = 0;
 static int failure_count = 0;
@@ -107,6 +126,22 @@ static std::vector<uint16_t> host_registers(const Bytes &data)
     return registers;
 }
 
+static Bytes host_bytes(std::initializer_list<uint16_t> registers)
+{
+    Bytes result(registers.size() * 2);
+
+    memcpy(result.data(), registers.begin(), result.size());
+
+    return result;
+}
+
+static Bytes raw_bytes(const void *buffer, size_t length)
+{
+    const uint8_t *bytes = static_cast<const uint8_t *>(buffer);
+
+    return Bytes(bytes, bytes + length);
+}
+
 struct Request
 {
     uint8_t unit_id;
@@ -114,6 +149,7 @@ struct Request
     uint16_t start_address;
     uint16_t data_count;
     Bytes data; // copy of the values passed to a write request
+    void *data_values; // only valid until the next request on the same connection
 };
 
 // Returns a loopback port that is currently free, or 0 on error
@@ -214,7 +250,7 @@ private:
             disconnect_reasons.push_back(reason);
         },
         [this](uint64_t, uint8_t unit_id, FC function_code, uint16_t start_address, uint16_t data_count, void *data_values) {
-            Request request{unit_id, function_code, start_address, data_count, {}};
+            Request request{unit_id, function_code, start_address, data_count, {}, data_values};
             uint8_t *bytes = static_cast<uint8_t *>(data_values);
 
             switch (function_code) {
@@ -435,12 +471,12 @@ static void test_read_registers(TestServer &server, uint16_t port)
     // Maximum register count
     Bytes values;
 
-    for (uint16_t i = 0; i < TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT; ++i) {
+    for (uint16_t i = 0; i < SPEC_MAX_READ_REGISTER_COUNT; ++i) {
         values = cat({values, u16(i)});
     }
 
-    c.send(frame(3, 1, cat({{0x03}, u16(0), u16(TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT)})));
-    CHECK_RESPONSE(c, frame(3, 1, cat({{0x03, TF_MODBUS_TCP_MAX_READ_REGISTER_BYTE_COUNT}, values})));
+    c.send(frame(3, 1, cat({{0x03}, u16(0), u16(SPEC_MAX_READ_REGISTER_COUNT)})));
+    CHECK_RESPONSE(c, frame(3, 1, cat({{0x03, SPEC_MAX_READ_REGISTER_BYTE_COUNT}, values})));
 
     // The non-significant unit IDs 0 and 0xFF are passed on and echoed as well
     c.send(frame(0x0000, 0x00, cat({{0x03}, u16(1), u16(1)})));
@@ -470,8 +506,8 @@ static void test_read_coils(TestServer &server, uint16_t port)
     CHECK_RESPONSE(c, frame(3, 1, {0x02, 0x01, 0x01}));
 
     // Maximum coil count
-    c.send(frame(4, 1, cat({{0x01}, u16(0), u16(TF_MODBUS_TCP_MAX_READ_COIL_COUNT)})));
-    CHECK_RESPONSE(c, frame(4, 1, cat({{0x01, TF_MODBUS_TCP_MAX_READ_COIL_BYTE_COUNT}, Bytes(TF_MODBUS_TCP_MAX_READ_COIL_BYTE_COUNT, 0xFF)})));
+    c.send(frame(4, 1, cat({{0x01}, u16(0), u16(SPEC_MAX_READ_COIL_COUNT)})));
+    CHECK_RESPONSE(c, frame(4, 1, cat({{0x01, SPEC_MAX_READ_COIL_BYTE_COUNT}, Bytes(SPEC_MAX_READ_COIL_BYTE_COUNT, 0xFF)})));
 
     if (CHECK(server.requests.size() == 4)) {
         CHECK(server.requests[0].function_code == FC::ReadCoils);
@@ -521,13 +557,13 @@ static void test_count_limits(TestServer &server, uint16_t port)
     c.send(frame(1, 1, cat({{0x03}, u16(0), u16(0)})));
     CHECK_RESPONSE(c, frame(1, 1, {0x83, 0x03}));
 
-    c.send(frame(2, 1, cat({{0x04}, u16(0), u16(TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT + 1)})));
+    c.send(frame(2, 1, cat({{0x04}, u16(0), u16(SPEC_MAX_READ_REGISTER_COUNT + 1)})));
     CHECK_RESPONSE(c, frame(2, 1, {0x84, 0x03}));
 
     c.send(frame(3, 1, cat({{0x01}, u16(0), u16(0)})));
     CHECK_RESPONSE(c, frame(3, 1, {0x81, 0x03}));
 
-    c.send(frame(4, 1, cat({{0x02}, u16(0), u16(TF_MODBUS_TCP_MAX_READ_COIL_COUNT + 1)})));
+    c.send(frame(4, 1, cat({{0x02}, u16(0), u16(SPEC_MAX_READ_COIL_COUNT + 1)})));
     CHECK_RESPONSE(c, frame(4, 1, {0x82, 0x03}));
 
     // Too short to contain a single value
@@ -538,8 +574,8 @@ static void test_count_limits(TestServer &server, uint16_t port)
     CHECK_RESPONSE(c, frame(6, 1, {0x90, 0x03}));
 
     // One coil more than allowed, still fits into a frame
-    uint8_t byte_count = (TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT + 1 + 7) / 8;
-    c.send(frame(7, 1, cat({{0x0F}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT + 1), {byte_count}, Bytes(byte_count, 0x00)})));
+    uint8_t byte_count = (SPEC_MAX_WRITE_COIL_COUNT + 1 + 7) / 8;
+    c.send(frame(7, 1, cat({{0x0F}, u16(0), u16(SPEC_MAX_WRITE_COIL_COUNT + 1), {byte_count}, Bytes(byte_count, 0x00)})));
     CHECK_RESPONSE(c, frame(7, 1, {0x8F, 0x03}));
 
     // Byte count doesn't match data count
@@ -631,26 +667,25 @@ static void test_write_multiple_registers(TestServer &server, uint16_t port)
     c.send(frame(1, 1, cat({{0x10}, u16(40), u16(2), {0x04}, u16(0x1234), u16(0xABCD)})));
     CHECK_RESPONSE(c, frame(1, 1, cat({{0x10}, u16(40), u16(2)})));
 
-    // Maximum register count
+    // Maximum register count, every value is checked
+    std::vector<uint16_t> expected_registers;
     Bytes values;
 
-    for (uint16_t i = 0; i < TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT; ++i) {
-        values = cat({values, u16(i)});
+    for (uint16_t i = 0; i < SPEC_MAX_WRITE_REGISTER_COUNT; ++i) {
+        expected_registers.push_back(static_cast<uint16_t>(0x0100 + i * 3));
+        values = cat({values, u16(expected_registers.back())});
     }
 
-    c.send(frame(2, 1, cat({{0x10}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT), {TF_MODBUS_TCP_MAX_WRITE_REGISTER_BYTE_COUNT}, values})));
-    CHECK_RESPONSE(c, frame(2, 1, cat({{0x10}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT)})));
+    c.send(frame(2, 1, cat({{0x10}, u16(0), u16(SPEC_MAX_WRITE_REGISTER_COUNT), {SPEC_MAX_WRITE_REGISTER_BYTE_COUNT}, values})));
+    CHECK_RESPONSE(c, frame(2, 1, cat({{0x10}, u16(0), u16(SPEC_MAX_WRITE_REGISTER_COUNT)})));
 
     if (CHECK(server.requests.size() == 2)) {
         CHECK(server.requests[0].function_code == FC::WriteMultipleRegisters);
         CHECK(server.requests[0].start_address == 40);
         CHECK(server.requests[0].data_count == 2);
         CHECK(host_registers(server.requests[0].data) == (std::vector<uint16_t>{0x1234, 0xABCD}));
-        CHECK(server.requests[1].data_count == TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT);
-
-        std::vector<uint16_t> registers = host_registers(server.requests[1].data);
-        CHECK(registers.size() == TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT);
-        CHECK(!registers.empty() && registers.back() == TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT - 1);
+        CHECK(server.requests[1].data_count == SPEC_MAX_WRITE_REGISTER_COUNT);
+        CHECK(host_registers(server.requests[1].data) == expected_registers);
     }
 }
 
@@ -658,20 +693,22 @@ static void test_write_multiple_coils(TestServer &server, uint16_t port)
 {
     TestConnection c(server, port);
 
-    // Unused bits of the last byte are cleared before being passed to the callback
+    // Unused bits of the last byte should be zero-filled (Application Protocol
+    // 6.11). A client that sets them is tolerated, they are cleared before
+    // being passed to the callback
     c.send(frame(1, 1, cat({{0x0F}, u16(50), u16(10), {0x02, 0xFF, 0xFF}})));
     CHECK_RESPONSE(c, frame(1, 1, cat({{0x0F}, u16(50), u16(10)})));
 
     // Maximum coil count
-    c.send(frame(2, 1, cat({{0x0F}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT), {TF_MODBUS_TCP_MAX_WRITE_COIL_BYTE_COUNT}, Bytes(TF_MODBUS_TCP_MAX_WRITE_COIL_BYTE_COUNT, 0xA5)})));
-    CHECK_RESPONSE(c, frame(2, 1, cat({{0x0F}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT)})));
+    c.send(frame(2, 1, cat({{0x0F}, u16(0), u16(SPEC_MAX_WRITE_COIL_COUNT), {SPEC_MAX_WRITE_COIL_BYTE_COUNT}, Bytes(SPEC_MAX_WRITE_COIL_BYTE_COUNT, 0xA5)})));
+    CHECK_RESPONSE(c, frame(2, 1, cat({{0x0F}, u16(0), u16(SPEC_MAX_WRITE_COIL_COUNT)})));
 
     if (CHECK(server.requests.size() == 2)) {
         CHECK(server.requests[0].function_code == FC::WriteMultipleCoils);
         CHECK(server.requests[0].start_address == 50);
         CHECK(server.requests[0].data_count == 10);
         CHECK(server.requests[0].data == (Bytes{0xFF, 0x03}));
-        CHECK(server.requests[1].data == Bytes(TF_MODBUS_TCP_MAX_WRITE_COIL_BYTE_COUNT, 0xA5));
+        CHECK(server.requests[1].data == Bytes(SPEC_MAX_WRITE_COIL_BYTE_COUNT, 0xA5));
     }
 }
 
@@ -679,14 +716,15 @@ static void test_mask_write_register(TestServer &server, uint16_t port)
 {
     TestConnection c(server, port);
 
-    c.send(frame(1, 1, cat({{0x16}, u16(60), u16(0xF0F0), u16(0x0A0A)})));
-    CHECK_RESPONSE(c, frame(1, 1, cat({{0x16}, u16(60), u16(0xF0F0), u16(0x0A0A)})));
+    // The high and low byte of each mask differ, to detect a missing byte swap
+    c.send(frame(1, 1, cat({{0x16}, u16(60), u16(0xF0E1), u16(0x0A1B)})));
+    CHECK_RESPONSE(c, frame(1, 1, cat({{0x16}, u16(60), u16(0xF0E1), u16(0x0A1B)})));
 
     if (CHECK(server.requests.size() == 1)) {
         CHECK(server.requests[0].function_code == FC::MaskWriteRegister);
         CHECK(server.requests[0].start_address == 60);
         CHECK(server.requests[0].data_count == 2);
-        CHECK(host_registers(server.requests[0].data) == (std::vector<uint16_t>{0xF0F0, 0x0A0A}));
+        CHECK(host_registers(server.requests[0].data) == (std::vector<uint16_t>{0xF0E1, 0x0A1B}));
     }
 }
 
@@ -723,12 +761,49 @@ static void test_callback_exception(TestServer &server, uint16_t port)
     CHECK_RESPONSE(c, frame(3, 9, {0x8F, 0x0A}));
 
     CHECK(server.requests.size() == 3);
+
+    // The values of a failed read are not processed, neither are the unused
+    // bits masked nor is the byte order converted. The callback fills the
+    // buffer, it stays allocated until the next request on this connection
+    server.exception_code = EC::ServerDeviceFailure;
+
+    c.send(frame(4, 1, cat({{0x01}, u16(0), u16(10)})));
+    CHECK_RESPONSE(c, frame(4, 1, {0x81, 0x04}));
+
+    if (CHECK(server.requests.size() == 4)) {
+        CHECK(raw_bytes(server.requests[3].data_values, 2) == (Bytes{0xFF, 0xFF}));
+    }
+
+    c.send(frame(5, 1, cat({{0x02}, u16(0), u16(10)})));
+    CHECK_RESPONSE(c, frame(5, 1, {0x82, 0x04}));
+
+    if (CHECK(server.requests.size() == 5)) {
+        CHECK(raw_bytes(server.requests[4].data_values, 2) == (Bytes{0xFF, 0xFF}));
+    }
+
+    c.send(frame(6, 1, cat({{0x03}, u16(0x0102), u16(2)})));
+    CHECK_RESPONSE(c, frame(6, 1, {0x83, 0x04}));
+
+    if (CHECK(server.requests.size() == 6)) {
+        CHECK(raw_bytes(server.requests[5].data_values, 4) == host_bytes({0x0102, 0x0103}));
+    }
+
+    c.send(frame(7, 1, cat({{0x04}, u16(0x0102), u16(2)})));
+    CHECK_RESPONSE(c, frame(7, 1, {0x84, 0x04}));
+
+    if (CHECK(server.requests.size() == 7)) {
+        CHECK(raw_bytes(server.requests[6].data_values, 4) == host_bytes({0x0102, 0x0103}));
+    }
 }
 
 static void test_force_timeout(TestServer &server, uint16_t port)
 {
     TestConnection c(server, port);
 
+    // SPEC DEVIATION: A request that is received without a communication
+    // error has to be answered with a normal or an exception response
+    // (Application Protocol 7). ForceTimeout lets the request callback
+    // suppress the response, e.g. to emulate an unresponsive device
     server.exception_code = EC::ForceTimeout;
     c.send(frame(1, 1, cat({{0x03}, u16(0), u16(1)})));
     CHECK(c.silent());
@@ -743,7 +818,10 @@ static void test_force_timeout(TestServer &server, uint16_t port)
 
 static void test_protocol_errors(TestServer &server, uint16_t port)
 {
-    // Protocols other than Modbus are not supported
+    // SPEC DEVIATION: A request with a protocol ID other than 0 has to be
+    // discarded (Implementation Guide 4.4.2.2). Mixed protocol devices have
+    // never been observed, therefore the server treats it as a protocol error
+    // and closes the connection instead
     {
         TestConnection c(server, port);
         c.send(frame_raw(1, 1, 6, 1, cat({{0x03}, u16(0), u16(1)})));
@@ -771,7 +849,7 @@ static void test_protocol_errors(TestServer &server, uint16_t port)
 
     {
         TestConnection c(server, port);
-        c.send(frame_raw(1, 0, TF_MODBUS_TCP_MAX_FRAME_LENGTH + 1, 1, {}));
+        c.send(frame_raw(1, 0, SPEC_MAX_MBAP_LENGTH + 1, 1, {}));
         CHECK(c.closed_without_response());
     }
 
@@ -781,7 +859,7 @@ static void test_protocol_errors(TestServer &server, uint16_t port)
         CHECK(c.closed_without_response());
     }
 
-    // The protocol ID is checked before the frame length
+    // An unsupported protocol ID combined with an invalid frame length
     {
         TestConnection c(server, port);
         c.send(frame_raw(1, 1, 0, 1, {}));
@@ -793,7 +871,7 @@ static void test_protocol_errors(TestServer &server, uint16_t port)
     // The longest valid frame length is accepted
     {
         TestConnection c(server, port);
-        c.send(frame(2, 1, cat({{0x03}, Bytes(TF_MODBUS_TCP_MAX_PAYLOAD_LENGTH - 1, 0x00)})));
+        c.send(frame(2, 1, cat({{0x03}, Bytes(SPEC_MAX_PDU_LENGTH - 1, 0x00)})));
         CHECK_RESPONSE(c, frame(2, 1, {0x83, 0x03}));
     }
 
@@ -809,13 +887,13 @@ static void test_partial_requests(TestServer &server, uint16_t port)
     TestConnection b(server, port);
 
     // A complete header without payload must not block other clients
-    a.send(Bytes(request_a.begin(), request_a.begin() + TF_MODBUS_TCP_HEADER_LENGTH));
+    a.send(Bytes(request_a.begin(), request_a.begin() + SPEC_MBAP_HEADER_LENGTH));
     CHECK(a.silent(50_ms));
 
     b.send(request_b);
     CHECK_RESPONSE(b, frame(2, 1, cat({{0x03, 0x02}, u16(20)})));
 
-    a.send(Bytes(request_a.begin() + TF_MODBUS_TCP_HEADER_LENGTH, request_a.end()));
+    a.send(Bytes(request_a.begin() + SPEC_MBAP_HEADER_LENGTH, request_a.end()));
     CHECK_RESPONSE(a, frame(1, 1, cat({{0x03, 0x02}, u16(10)})));
 
     // Incomplete header
@@ -887,13 +965,13 @@ static void test_network_byte_order(TestServer &, uint16_t)
     c.send(frame(3, 1, cat({{0x06}, u16(0), u16(0xABCD)})));
     CHECK_RESPONSE(c, frame(3, 1, cat({{0x06}, u16(0), u16(0xABCD)})));
 
-    c.send(frame(4, 1, cat({{0x16}, u16(0), u16(0xF0F0), u16(0x0A0A)})));
-    CHECK_RESPONSE(c, frame(4, 1, cat({{0x16}, u16(0), u16(0xF0F0), u16(0x0A0A)})));
+    c.send(frame(4, 1, cat({{0x16}, u16(0), u16(0xF0E1), u16(0x0A1B)})));
+    CHECK_RESPONSE(c, frame(4, 1, cat({{0x16}, u16(0), u16(0xF0E1), u16(0x0A1B)})));
 
     if (CHECK(server.requests.size() == 4)) {
         CHECK(server.requests[1].data == (Bytes{0x12, 0x34, 0xAB, 0xCD}));
         CHECK(server.requests[2].data == (Bytes{0xAB, 0xCD}));
-        CHECK(server.requests[3].data == (Bytes{0xF0, 0xF0, 0x0A, 0x0A}));
+        CHECK(server.requests[3].data == (Bytes{0xF0, 0xE1, 0x0A, 0x1B}));
     }
 }
 

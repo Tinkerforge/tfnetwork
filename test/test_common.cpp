@@ -37,8 +37,15 @@ micros_t now_us()
     return micros_t{(static_cast<int64_t>(tv.tv_sec) - baseline_sec) * 1000000 + tv.tv_usec};
 }
 
+// Allows tests to suppress the debug log while transferring large amounts of data
+bool tf_network_test_log_muted = false;
+
 void TFNetwork::vlogfln(const char *format, va_list args)
 {
+    if (tf_network_test_log_muted) {
+        return;
+    }
+
     printf("%li | ", now_us().as<int64_t>());
     vprintf(format, args);
     puts("");

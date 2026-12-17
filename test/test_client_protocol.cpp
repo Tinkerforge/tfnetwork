@@ -22,6 +22,11 @@
 // interface and answers with raw frames over plain sockets. Exits with 0 if
 // all checks passed, 1 otherwise.
 //
+// The expectations follow the MODBUS Application Protocol Specification
+// V1.1b3 and the MODBUS Messaging on TCP/IP Implementation Guide V1.0b. Where
+// the client deliberately deviates from these specifications, for example to
+// work around a non-compliant server, the check is marked "SPEC DEVIATION".
+//
 // Usage: ./test_client_protocol [port]   (default: OS-assigned loopback ports)
 
 #include <errno.h>
@@ -47,6 +52,20 @@ using CR = TFGenericTCPClientConnectResult;
 using DR = TFGenericTCPClientDisconnectReason;
 using CS = TFGenericTCPClientConnectionStatus;
 using Bytes = std::vector<uint8_t>;
+
+// Limits as defined by the specifications. They are deliberately independent
+// of the TF_MODBUS_TCP_* constants, so that wrong constants are detected
+constexpr size_t SPEC_MBAP_HEADER_LENGTH         = 7;    // Implementation Guide 3.1.3
+constexpr uint16_t SPEC_MAX_PDU_LENGTH           = 253;  // Application Protocol 4.1
+constexpr uint16_t SPEC_MAX_MBAP_LENGTH          = 254;  // unit ID + PDU, Implementation Guide 3.1.3
+constexpr uint16_t SPEC_MAX_READ_COIL_COUNT      = 2000; // Application Protocol 6.1, 6.2
+constexpr uint16_t SPEC_MAX_READ_REGISTER_COUNT  = 125;  // Application Protocol 6.3, 6.4
+constexpr uint16_t SPEC_MAX_WRITE_COIL_COUNT     = 1968; // Application Protocol 6.11
+constexpr uint16_t SPEC_MAX_WRITE_REGISTER_COUNT = 123;  // Application Protocol 6.12
+constexpr uint8_t SPEC_MAX_READ_COIL_BYTE_COUNT      = (SPEC_MAX_READ_COIL_COUNT + 7) / 8;
+constexpr uint8_t SPEC_MAX_READ_REGISTER_BYTE_COUNT  = SPEC_MAX_READ_REGISTER_COUNT * 2;
+constexpr uint8_t SPEC_MAX_WRITE_COIL_BYTE_COUNT     = (SPEC_MAX_WRITE_COIL_COUNT + 7) / 8;
+constexpr uint8_t SPEC_MAX_WRITE_REGISTER_BYTE_COUNT = SPEC_MAX_WRITE_REGISTER_COUNT * 2;
 
 static int check_count = 0;
 static int failure_count = 0;
@@ -630,15 +649,15 @@ static void test_argument_validation()
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 0, 1, nullptr), TR::InvalidArgument);
 
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadCoils, 0, 0, coils), TR::InvalidArgument);
-    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadCoils, 0, TF_MODBUS_TCP_MAX_READ_COIL_COUNT + 1, coils), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadCoils, 0, SPEC_MAX_READ_COIL_COUNT + 1, coils), TR::InvalidArgument);
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadCoils, 65535, 2, coils), TR::InvalidArgument);
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadDiscreteInputs, 0, 0, coils), TR::InvalidArgument);
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadDiscreteInputs, 65535, 2, coils), TR::InvalidArgument);
 
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 0, 0, registers), TR::InvalidArgument);
-    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 0, TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT + 1, registers), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 0, SPEC_MAX_READ_REGISTER_COUNT + 1, registers), TR::InvalidArgument);
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadHoldingRegisters, 65535, 2, registers), TR::InvalidArgument);
-    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadInputRegisters, 0, TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT + 1, registers), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadInputRegisters, 0, SPEC_MAX_READ_REGISTER_COUNT + 1, registers), TR::InvalidArgument);
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::ReadInputRegisters, 65535, 2, registers), TR::InvalidArgument);
 
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteSingleCoil, 0, 2, coils), TR::InvalidArgument);
@@ -646,12 +665,12 @@ static void test_argument_validation()
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteSingleRegister, 0, 2, registers), TR::InvalidArgument);
 
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleCoils, 0, 0, coils), TR::InvalidArgument);
-    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleCoils, 0, TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT + 1, coils), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleCoils, 0, SPEC_MAX_WRITE_COIL_COUNT + 1, coils), TR::InvalidArgument);
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleCoils, 65535, 2, coils), TR::InvalidArgument);
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleCoils, 0, 10, coils_with_unused_bit), TR::InvalidArgument);
 
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleRegisters, 0, 0, registers), TR::InvalidArgument);
-    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleRegisters, 0, TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT + 1, registers), TR::InvalidArgument);
+    CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleRegisters, 0, SPEC_MAX_WRITE_REGISTER_COUNT + 1, registers), TR::InvalidArgument);
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::WriteMultipleRegisters, 65535, 2, registers), TR::InvalidArgument);
 
     CHECK_IMMEDIATE_RESULT(f.transact(1, FC::MaskWriteRegister, 0, 1, registers), TR::InvalidArgument);
@@ -712,20 +731,23 @@ static void test_read_registers()
 
     CHECK(registers[0] == 0xFFFE && registers[1] == 0x5678);
 
-    // Maximum register count
-    uint16_t many_registers[TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT];
+    // Maximum register count, every value is checked
+    uint16_t many_registers[SPEC_MAX_READ_REGISTER_COUNT];
+    std::vector<uint16_t> expected_registers;
     Bytes values;
 
-    for (uint16_t i = 0; i < TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT; ++i) {
-        values = cat({values, u16(static_cast<uint16_t>(i * 3))});
+    for (uint16_t i = 0; i < SPEC_MAX_READ_REGISTER_COUNT; ++i) {
+        many_registers[i] = 0xDEAD;
+        expected_registers.push_back(static_cast<uint16_t>(0x0100 + i * 3));
+        values = cat({values, u16(expected_registers.back())});
     }
 
-    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT, many_registers,
-               cat({{0x03}, u16(0), u16(TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT)}),
-               cat({{0x03, TF_MODBUS_TCP_MAX_READ_REGISTER_BYTE_COUNT}, values}),
+    ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, SPEC_MAX_READ_REGISTER_COUNT, many_registers,
+               cat({{0x03}, u16(0), u16(SPEC_MAX_READ_REGISTER_COUNT)}),
+               cat({{0x03, SPEC_MAX_READ_REGISTER_BYTE_COUNT}, values}),
                TR::Success);
 
-    CHECK(many_registers[0] == 0 && many_registers[TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT - 1] == (TF_MODBUS_TCP_MAX_READ_REGISTER_COUNT - 1) * 3);
+    CHECK(std::vector<uint16_t>(many_registers, many_registers + SPEC_MAX_READ_REGISTER_COUNT) == expected_registers);
 }
 
 static void test_read_coils()
@@ -753,15 +775,21 @@ static void test_read_coils()
 
     CHECK(coils[0] == 0xA5 && coils[1] == 0x03);
 
-    // Maximum coil count
-    uint8_t many_coils[TF_MODBUS_TCP_MAX_READ_COIL_BYTE_COUNT];
+    // Maximum coil count, every byte is checked
+    uint8_t many_coils[SPEC_MAX_READ_COIL_BYTE_COUNT];
+    Bytes coil_values;
 
-    ROUND_TRIP(f, 1, FC::ReadCoils, 0, TF_MODBUS_TCP_MAX_READ_COIL_COUNT, many_coils,
-               cat({{0x01}, u16(0), u16(TF_MODBUS_TCP_MAX_READ_COIL_COUNT)}),
-               cat({{0x01, TF_MODBUS_TCP_MAX_READ_COIL_BYTE_COUNT}, Bytes(TF_MODBUS_TCP_MAX_READ_COIL_BYTE_COUNT, 0x5A)}),
+    for (size_t i = 0; i < SPEC_MAX_READ_COIL_BYTE_COUNT; ++i) {
+        many_coils[i] = 0xEE;
+        coil_values.push_back(static_cast<uint8_t>(i * 7));
+    }
+
+    ROUND_TRIP(f, 1, FC::ReadCoils, 0, SPEC_MAX_READ_COIL_COUNT, many_coils,
+               cat({{0x01}, u16(0), u16(SPEC_MAX_READ_COIL_COUNT)}),
+               cat({{0x01, SPEC_MAX_READ_COIL_BYTE_COUNT}, coil_values}),
                TR::Success);
 
-    CHECK(raw_bytes(many_coils, sizeof(many_coils)) == Bytes(TF_MODBUS_TCP_MAX_READ_COIL_BYTE_COUNT, 0x5A));
+    CHECK(raw_bytes(many_coils, sizeof(many_coils)) == coil_values);
 }
 
 static void test_write_single_coil()
@@ -819,11 +847,11 @@ static void test_write_multiple_coils()
                TR::Success);
 
     // Maximum coil count
-    Bytes many_coils(TF_MODBUS_TCP_MAX_WRITE_COIL_BYTE_COUNT, 0xA5);
+    Bytes many_coils(SPEC_MAX_WRITE_COIL_BYTE_COUNT, 0xA5);
 
-    ROUND_TRIP(f, 1, FC::WriteMultipleCoils, 0, TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT, many_coils.data(),
-               cat({{0x0F}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT), {TF_MODBUS_TCP_MAX_WRITE_COIL_BYTE_COUNT}, many_coils}),
-               cat({{0x0F}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_COIL_COUNT)}),
+    ROUND_TRIP(f, 1, FC::WriteMultipleCoils, 0, SPEC_MAX_WRITE_COIL_COUNT, many_coils.data(),
+               cat({{0x0F}, u16(0), u16(SPEC_MAX_WRITE_COIL_COUNT), {SPEC_MAX_WRITE_COIL_BYTE_COUNT}, many_coils}),
+               cat({{0x0F}, u16(0), u16(SPEC_MAX_WRITE_COIL_COUNT)}),
                TR::Success);
 }
 
@@ -843,17 +871,17 @@ static void test_write_multiple_registers()
                TR::Success);
 
     // Maximum register count
-    uint16_t many_registers[TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT];
+    uint16_t many_registers[SPEC_MAX_WRITE_REGISTER_COUNT];
     Bytes values;
 
-    for (uint16_t i = 0; i < TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT; ++i) {
+    for (uint16_t i = 0; i < SPEC_MAX_WRITE_REGISTER_COUNT; ++i) {
         many_registers[i] = static_cast<uint16_t>(i * 5);
         values = cat({values, u16(static_cast<uint16_t>(i * 5))});
     }
 
-    ROUND_TRIP(f, 1, FC::WriteMultipleRegisters, 0, TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT, many_registers,
-               cat({{0x10}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT), {TF_MODBUS_TCP_MAX_WRITE_REGISTER_BYTE_COUNT}, values}),
-               cat({{0x10}, u16(0), u16(TF_MODBUS_TCP_MAX_WRITE_REGISTER_COUNT)}),
+    ROUND_TRIP(f, 1, FC::WriteMultipleRegisters, 0, SPEC_MAX_WRITE_REGISTER_COUNT, many_registers,
+               cat({{0x10}, u16(0), u16(SPEC_MAX_WRITE_REGISTER_COUNT), {SPEC_MAX_WRITE_REGISTER_BYTE_COUNT}, values}),
+               cat({{0x10}, u16(0), u16(SPEC_MAX_WRITE_REGISTER_COUNT)}),
                TR::Success);
 }
 
@@ -865,11 +893,12 @@ static void test_mask_write_register()
         return;
     }
 
-    uint16_t masks[2] = {0xF0F0, 0x0A0A};
+    // The high and low byte of each mask differ, to detect a missing byte swap
+    uint16_t masks[2] = {0xF0E1, 0x0A1B};
 
     ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks,
-               cat({{0x16}, u16(60), u16(0xF0F0), u16(0x0A0A)}),
-               cat({{0x16}, u16(60), u16(0xF0F0), u16(0x0A0A)}),
+               cat({{0x16}, u16(60), u16(0xF0E1), u16(0x0A1B)}),
+               cat({{0x16}, u16(60), u16(0xF0E1), u16(0x0A1B)}),
                TR::Success);
 }
 
@@ -1101,8 +1130,13 @@ static void test_exception_responses()
     CHECK(registers[0] == 1);
 }
 
-// The Sungrow WiNet-S sends exception responses with a frame length of 2
-// instead of 3, the exception code follows directly after the frame
+// SPEC DEVIATION: The MBAP length field delimits the frame (Implementation
+// Guide 3.1.2, 3.1.3). The Sungrow WiNet-S sends exception responses with a
+// frame length of 2 instead of 3 and the exception code follows directly after
+// the frame. To handle this the client reads one byte beyond a frame with
+// length 2 and an exception function code, but only if exactly one byte is
+// available. Known limitation: If the exception code arrives late, then the
+// response is rejected and the late byte desynchronizes the framing
 static void test_short_exception_response()
 {
     uint16_t registers[1] = {0xDEAD};
@@ -1127,7 +1161,57 @@ static void test_short_exception_response()
         CHECK(f.disconnect_reasons.empty());
     }
 
-    // Unknown transaction ID, the exception code has to be consumed anyway
+    // If more than one byte follows the frame, even if only a fragment of the
+    // next header, then these bytes belong to the next frame and the short
+    // exception response is rejected
+    {
+        Fixture f;
+
+        if (!CHECK(f.connect())) {
+            return;
+        }
+
+        Result &r1 = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+        uint16_t transaction_id_1 = EXPECT_REQUEST(f, 1, request_pdu);
+        Result &r2 = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+        uint16_t transaction_id_2 = static_cast<uint16_t>(transaction_id_1 + 1);
+        Bytes response_2 = frame(transaction_id_2, 1, cat({{0x03, 0x02}, u16(5)}));
+
+        f.respond(cat({frame_raw(transaction_id_1, 0, 2, 1, {0x83}), Bytes(response_2.begin(), response_2.begin() + 2)}));
+        CHECK_RESULT(f, r1, TR::ResponseFrameLengthMismatch);
+
+        CHECK(EXPECT_REQUEST(f, 1, request_pdu) == transaction_id_2);
+
+        f.respond(Bytes(response_2.begin() + 2, response_2.end()));
+        CHECK_RESULT(f, r2, TR::Success);
+        CHECK(registers[0] == 5);
+        CHECK(f.disconnect_reasons.empty());
+    }
+
+    // Unknown transaction ID while another transaction is pending, the
+    // exception code has to be consumed anyway
+    {
+        Fixture f;
+
+        if (!CHECK(f.connect())) {
+            return;
+        }
+
+        Result &r = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
+        uint16_t transaction_id = EXPECT_REQUEST(f, 1, request_pdu);
+
+        f.respond(frame_raw(transaction_id ^ 0x8000, 0, 2, 1, {0x83, 0x02}));
+        f.pump(50_ms);
+        CHECK(r.count == 0);
+
+        f.respond(frame(transaction_id, 1, cat({{0x03, 0x02}, u16(4)})));
+        CHECK_RESULT(f, r, TR::Success);
+        CHECK(registers[0] == 4);
+        CHECK(f.disconnect_reasons.empty());
+    }
+
+    // Unknown transaction ID while no transaction is pending, the exception
+    // code has to be consumed anyway
     {
         Fixture f;
 
@@ -1199,11 +1283,6 @@ static void test_response_mismatches()
     ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x02, 0xFF}, TR::ResponseFrameLengthMismatch);
     ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x02, 0xFF, 0x01, 0x00}, TR::ResponseFrameLengthMismatch);
 
-    // Unused bits of the last byte have to be zero (Application Protocol 6.1, 6.2)
-    ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x02, 0xFF, 0x03}, TR::ResponsePaddingBitsNotZero);
-    ROUND_TRIP(f, 1, FC::ReadCoils, 0, 9, coils, cat({{0x01}, u16(0), u16(9)}), {0x01, 0x02, 0xFF, 0x80}, TR::ResponsePaddingBitsNotZero);
-    ROUND_TRIP(f, 1, FC::ReadDiscreteInputs, 0, 1, coils, cat({{0x02}, u16(0), u16(1)}), {0x02, 0x01, 0xFF}, TR::ResponsePaddingBitsNotZero);
-
     CHECK(coils[0] == 0xEE && coils[1] == 0xEE);
 
     uint8_t on = 1;
@@ -1235,13 +1314,13 @@ static void test_response_mismatches()
     ROUND_TRIP(f, 1, FC::WriteMultipleCoils, 50, 1, write_coils, write_coils_pdu, cat({{0x0F}, u16(50), u16(2)}), TR::ResponseDataCountMismatch);
     ROUND_TRIP(f, 1, FC::WriteMultipleCoils, 50, 1, write_coils, write_coils_pdu, write_coils_pdu, TR::ResponseFrameLengthMismatch);
 
-    uint16_t masks[2] = {0xF0F0, 0x0A0A};
-    Bytes mask_pdu = cat({{0x16}, u16(60), u16(0xF0F0), u16(0x0A0A)});
+    uint16_t masks[2] = {0xF0E1, 0x0A1B};
+    Bytes mask_pdu = cat({{0x16}, u16(60), u16(0xF0E1), u16(0x0A1B)});
 
-    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(61), u16(0xF0F0), u16(0x0A0A)}), TR::ResponseStartAddressMismatch);
-    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(60), u16(0xF0F1), u16(0x0A0A)}), TR::ResponseAndMaskMismatch);
-    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(60), u16(0xF0F0), u16(0x0A0B)}), TR::ResponseOrMaskMismatch);
-    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(60), u16(0xF0F0)}), TR::ResponseFrameLengthMismatch);
+    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(61), u16(0xF0E1), u16(0x0A1B)}), TR::ResponseStartAddressMismatch);
+    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(60), u16(0xE1F0), u16(0x0A1B)}), TR::ResponseAndMaskMismatch);
+    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(60), u16(0xF0E1), u16(0x1B0A)}), TR::ResponseOrMaskMismatch);
+    ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({{0x16}, u16(60), u16(0xF0E1)}), TR::ResponseFrameLengthMismatch);
     ROUND_TRIP(f, 1, FC::MaskWriteRegister, 60, 2, masks, mask_pdu, cat({mask_pdu, {0x00}}), TR::ResponseFrameLengthMismatch);
 
     // None of this is a reason to disconnect
@@ -1251,6 +1330,55 @@ static void test_response_mismatches()
     // The connection is still in sync
     ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 2, registers, read_pdu, cat({{0x03, 0x04}, u16(1), u16(2)}), TR::Success);
     CHECK(registers[0] == 1 && registers[1] == 2);
+}
+
+// Unused bits of the last byte have to be zero (Application Protocol 6.1, 6.2)
+static void test_read_coil_padding()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    for (uint16_t used_bits = 1; used_bits < 8; ++used_bits) {
+        uint16_t data_count = static_cast<uint16_t>(8 + used_bits);
+        uint8_t last_byte = static_cast<uint8_t>((1u << used_bits) - 1);
+        uint8_t first_padding_bit = static_cast<uint8_t>(1u << used_bits);
+        Bytes request_pdu = cat({{0x01}, u16(0), u16(data_count)});
+        uint8_t coils[3] = {0xEE, 0xEE, 0xEE};
+        int previous_failure_count = failure_count;
+
+        // Rejected responses leave the buffer untouched
+        ROUND_TRIP(f, 1, FC::ReadCoils, 0, data_count, coils, request_pdu,
+                   {0x01, 0x02, 0xFF, static_cast<uint8_t>(last_byte | first_padding_bit)},
+                   TR::ResponsePaddingBitsNotZero);
+
+        ROUND_TRIP(f, 1, FC::ReadCoils, 0, data_count, coils, request_pdu,
+                   {0x01, 0x02, 0xFF, static_cast<uint8_t>(last_byte | 0x80)},
+                   TR::ResponsePaddingBitsNotZero);
+
+        CHECK(coils[0] == 0xEE && coils[1] == 0xEE && coils[2] == 0xEE);
+
+        ROUND_TRIP(f, 1, FC::ReadCoils, 0, data_count, coils, request_pdu, {0x01, 0x02, 0xFF, last_byte}, TR::Success);
+
+        CHECK(coils[0] == 0xFF && coils[1] == last_byte && coils[2] == 0xEE);
+
+        if (failure_count != previous_failure_count) {
+            printf("  with used_bits=%u\n", used_bits);
+        }
+    }
+
+    uint8_t inputs[1] = {0xEE};
+    Bytes request_pdu = cat({{0x02}, u16(0), u16(1)});
+
+    ROUND_TRIP(f, 1, FC::ReadDiscreteInputs, 0, 1, inputs, request_pdu, {0x02, 0x01, 0x03}, TR::ResponsePaddingBitsNotZero);
+    CHECK(inputs[0] == 0xEE);
+
+    ROUND_TRIP(f, 1, FC::ReadDiscreteInputs, 0, 1, inputs, request_pdu, {0x02, 0x01, 0x01}, TR::Success);
+    CHECK(inputs[0] == 0x01);
+
+    CHECK(f.disconnect_reasons.empty());
 }
 
 static void test_partial_responses()
@@ -1338,7 +1466,7 @@ static void test_trailing_bytes()
         Result &r = f.transact(1, FC::ReadHoldingRegisters, 0, 1, registers);
         uint16_t transaction_id = EXPECT_REQUEST(f, 1, request_pdu);
 
-        f.respond(cat({frame(transaction_id, 1, cat({{0x03, 0x02}, u16(9)})), Bytes(TF_MODBUS_TCP_HEADER_LENGTH, 0x00)}));
+        f.respond(cat({frame(transaction_id, 1, cat({{0x03, 0x02}, u16(9)})), Bytes(SPEC_MBAP_HEADER_LENGTH, 0x00)}));
         CHECK_RESULT(f, r, TR::Success);
         CHECK(registers[0] == 9);
 
@@ -1377,8 +1505,13 @@ static void test_protocol_errors()
     uint16_t registers[1] = {0};
     Bytes request_pdu = cat({{0x03}, u16(0), u16(1)});
 
-    // Protocols other than Modbus are not supported. An invalid frame length
-    // breaks the framing. The protocol ID is checked before the frame length
+    // SPEC DEVIATION: A response with a protocol ID other than 0 is not a
+    // MODBUS response and has to be discarded (Implementation Guide 4.4.1.3).
+    // Mixed protocol devices have never been observed, therefore the client
+    // treats it as a protocol error and closes the connection instead.
+    //
+    // An invalid frame length breaks the framing. The protocol ID is checked
+    // before the frame length
     struct Case
     {
         uint16_t protocol_id;
@@ -1387,13 +1520,13 @@ static void test_protocol_errors()
     };
 
     const Case cases[] = {
-        {1,      6,                                  TR::Aborted},
-        {0xFFFF, 6,                                  TR::Aborted},
-        {1,      0,                                  TR::Aborted},
-        {0,      0,                                  TR::ResponseFrameShorterThanMinimum},
-        {0,      1,                                  TR::ResponseFrameShorterThanMinimum},
-        {0,      TF_MODBUS_TCP_MAX_FRAME_LENGTH + 1, TR::ResponseFrameLongerThanMaximum},
-        {0,      UINT16_MAX,                         TR::ResponseFrameLongerThanMaximum},
+        {1,      6,                        TR::Aborted},
+        {0xFFFF, 6,                        TR::Aborted},
+        {1,      0,                        TR::Aborted},
+        {0,      0,                        TR::ResponseFrameShorterThanMinimum},
+        {0,      1,                        TR::ResponseFrameShorterThanMinimum},
+        {0,      SPEC_MAX_MBAP_LENGTH + 1, TR::ResponseFrameLongerThanMaximum},
+        {0,      UINT16_MAX,               TR::ResponseFrameLongerThanMaximum},
     };
 
     for (const Case &c : cases) {
@@ -1426,7 +1559,7 @@ static void test_protocol_errors()
         }
 
         ROUND_TRIP(f, 1, FC::ReadHoldingRegisters, 0, 1, registers, request_pdu,
-                   cat({{0x03, 0x02}, u16(5), Bytes(TF_MODBUS_TCP_MAX_PAYLOAD_LENGTH - 4, 0x00)}),
+                   cat({{0x03, 0x02}, u16(5), Bytes(SPEC_MAX_PDU_LENGTH - 4, 0x00)}),
                    TR::ResponseFrameLengthMismatch);
 
         CHECK(registers[0] == 0);
@@ -1565,6 +1698,7 @@ int main(int argc, char **argv)
     RUN(test_exception_responses);
     RUN(test_short_exception_response);
     RUN(test_response_mismatches);
+    RUN(test_read_coil_padding);
     RUN(test_partial_responses);
     RUN(test_trailing_bytes);
     RUN(test_unsolicited_response);
