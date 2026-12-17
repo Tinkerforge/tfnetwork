@@ -76,7 +76,9 @@ private:
     void tick_hook() override;
     bool recv_hook() override;
 
-    void append_pending_response(uint8_t byte);
+    bool append_pending_response(uint8_t byte);
+    bool discard_pending_response();
+    void stop_for_bootloader();
     void finish_pending_transaction(TFRCTPowerClientTransactionResult result, float value);
     void finish_all_transactions(TFRCTPowerClientTransactionResult result);
     void check_pending_transaction_timeout();
@@ -92,6 +94,7 @@ private:
     size_t pending_response_length                          = 0; // 0 until the length field was received
     uint16_t pending_response_actual_checksum               = 0xFFFF;
     uint16_t pending_response_expected_checksum             = 0;
+    bool pending_response_contains_bootloader_magic_number  = false;
     uint32_t bootloader_magic_number                        = 0;
     micros_t bootloader_quiet_deadline                      = 0_s;
 };

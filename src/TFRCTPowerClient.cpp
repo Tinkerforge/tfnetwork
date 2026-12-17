@@ -238,17 +238,18 @@ bool TFRCTPowerClient::recv_hook()
 
         bootloader_magic_number = (bootloader_magic_number << 8) | received_byte;
 
-        // the bootloader doesn't speak the normal protocol, all requests have to be stopped
+        // the bootloader doesn't speak the normal protocol, all requests have to be stopped. a valid
+        // response can contain the magic number as data, therefore the magic number only counts within
+        // a response, if the response turns out to be invalid
         if (bootloader_magic_number == RCT_POWER_BOOTLOADER_MAGIC_NUMBER) {
-            tf_network_debugfln("() received bootloader magic number, stopping all requests");
+            if (wait_for_start) {
+                stop_for_bootloader();
+                return true;
+            }
 
-            bootloader_magic_number   = 0;
-            bootloader_quiet_deadline = calculate_deadline(TF_RCT_POWER_CLIENT_BOOTLOADER_QUIET_DURATION);
-            escape_pending            = false;
+            tf_network_debugfln("() received bootloader magic number within response, checking response first");
 
-            reset_pending_response();
-            finish_all_transactions(TFRCTPowerClientTransactionResult::BootloaderActive);
-            return true;
+            pending_response_contains_bootloader_magic_number = true;
         }
 
         tf_network_debugfln("() received_byte %u 0x%02x %s| escape_pending %d",
@@ -260,26 +261,37 @@ bool TFRCTPowerClient::recv_hook()
         if (escape_pending) {
             escape_pending = false;
 
-            if (!wait_for_start) {
-                append_pending_response(received_byte);
+            if (!wait_for_start && !append_pending_response(received_byte)) {
+                stop_for_bootloader();
+                return true;
             }
         }
         else if (received_byte == '-') {
             escape_pending = true;
         }
         else if (received_byte == '+') {
+            bool bootloader_magic_number_received = false;
+
             if (wait_for_start) {
                 tf_network_debugfln("() received expected start byte");
             }
             else {
                 tf_network_debugfln("() received unexpected start byte, starting new response");
+
+                bootloader_magic_number_received = discard_pending_response();
             }
 
             reset_pending_response();
             wait_for_start = false;
+
+            if (bootloader_magic_number_received) {
+                stop_for_bootloader();
+                return true;
+            }
         }
-        else if (!wait_for_start) {
-            append_pending_response(received_byte);
+        else if (!wait_for_start && !append_pending_response(received_byte)) {
+            stop_for_bootloader();
+            return true;
         }
     }
 
@@ -296,10 +308,20 @@ bool TFRCTPowerClient::recv_hook()
         pending_response_actual_checksum = crc16ccitt_update(pending_response_actual_checksum, 0);
     }
 
-    uint16_t actual_checksum   = pending_response_actual_checksum;
-    uint16_t expected_checksum = pending_response_expected_checksum;
+    uint16_t actual_checksum              = pending_response_actual_checksum;
+    uint16_t expected_checksum            = pending_response_expected_checksum;
+    bool bootloader_magic_number_received = pending_response_contains_bootloader_magic_number;
 
     reset_pending_response();
+
+    if (actual_checksum == expected_checksum) {
+        // the bytes of a valid response must not complete a magic number with the following bytes
+        bootloader_magic_number = 0;
+    }
+    else if (bootloader_magic_number_received) {
+        stop_for_bootloader();
+        return true;
+    }
 
     if (pending_transaction == nullptr || pending_transaction->id != id) {
         tf_network_debugfln("() received response for unexpected ID 0x%08x, ignoring response", id);
@@ -335,7 +357,8 @@ bool TFRCTPowerClient::recv_hook()
     return true;
 }
 
-void TFRCTPowerClient::append_pending_response(uint8_t byte)
+// returns false if the response was discarded and contained the bootloader magic number
+bool TFRCTPowerClient::append_pending_response(uint8_t byte)
 {
     size_t index = pending_response_used++;
 
@@ -353,7 +376,7 @@ void TFRCTPowerClient::append_pending_response(uint8_t byte)
     if (index == 0) {
         if (byte != RCT_POWER_COMMAND_RESPONSE && byte != RCT_POWER_COMMAND_LONG_RESPONSE) {
             tf_network_debugfln("() received response with unexpected command %u, ignoring response", byte);
-            reset_pending_response();
+            return !discard_pending_response();
         }
     }
     else if (index + 1 == get_header_length(pending_response[0])) {
@@ -361,12 +384,34 @@ void TFRCTPowerClient::append_pending_response(uint8_t byte)
 
         if (length < 4) {
             tf_network_debugfln("() received response with length %zu that is too short for an ID, ignoring response", length);
-            reset_pending_response();
+            return !discard_pending_response();
         }
         else {
             pending_response_length = index + 1 + length + 2;
         }
     }
+
+    return true;
+}
+
+// returns true if the discarded response contained the bootloader magic number
+bool TFRCTPowerClient::discard_pending_response()
+{
+    bool bootloader_magic_number_received = pending_response_contains_bootloader_magic_number;
+
+    reset_pending_response();
+
+    return bootloader_magic_number_received;
+}
+
+void TFRCTPowerClient::stop_for_bootloader()
+{
+    tf_network_debugfln("() received bootloader magic number, stopping all requests");
+
+    bootloader_magic_number   = 0;
+    bootloader_quiet_deadline = calculate_deadline(TF_RCT_POWER_CLIENT_BOOTLOADER_QUIET_DURATION);
+
+    finish_all_transactions(TFRCTPowerClientTransactionResult::BootloaderActive);
 }
 
 void TFRCTPowerClient::finish_pending_transaction(TFRCTPowerClientTransactionResult result, float value)
@@ -406,15 +451,23 @@ void TFRCTPowerClient::finish_all_transactions(TFRCTPowerClientTransactionResult
 void TFRCTPowerClient::check_pending_transaction_timeout()
 {
     if (pending_transaction != nullptr && deadline_elapsed(pending_transaction_deadline)) {
+        // an incomplete response that contains the bootloader magic number at the timeout is most
+        // likely a long response interrupted by the bootloader, all requests have to be stopped
+        if (discard_pending_response()) {
+            stop_for_bootloader();
+            return;
+        }
+
         finish_pending_transaction(TFRCTPowerClientTransactionResult::Timeout, NAN);
     }
 }
 
 void TFRCTPowerClient::reset_pending_response()
 {
-    wait_for_start                     = true;
-    pending_response_used              = 0;
-    pending_response_length            = 0;
-    pending_response_actual_checksum   = 0xFFFF;
-    pending_response_expected_checksum = 0;
+    wait_for_start                                    = true;
+    pending_response_used                             = 0;
+    pending_response_length                           = 0;
+    pending_response_actual_checksum                  = 0xFFFF;
+    pending_response_expected_checksum                = 0;
+    pending_response_contains_bootloader_magic_number = false;
 }

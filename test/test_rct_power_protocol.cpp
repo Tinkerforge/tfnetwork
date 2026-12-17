@@ -866,13 +866,157 @@ static void test_bootloader()
     CHECK(same_bits(resumed.value, 5));
     CHECK(f.peer.no_request());
 
-    // The magic number within a frame aborts the frame
-    Result &interrupted = f.read(6);
-    EXPECT_REQUEST(f.peer, 6);
-    Bytes partial = response(6, f32(6));
+    CHECK(f.client.get_connection_status() == CS::Connected);
+    CHECK(f.disconnect_reasons.empty());
+}
+
+// A valid response can contain the magic number as data. Within a response the
+// magic number only counts, if the response turns out to be invalid
+static void test_bootloader_within_response()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    const micros_t quiet_duration = TF_RCT_POWER_CLIENT_BOOTLOADER_QUIET_DURATION;
+
+    // As the value of a valid response
+    Result &r1 = f.read(1);
+    EXPECT_REQUEST(f.peer, 1);
+    f.peer.respond(response(1, bootloader_magic_number));
+    CHECK_RESULT(f.peer, r1, TR::Success);
+    CHECK(same_bits(r1.value, bits_to_f32(0x50F705AB)));
+
+    // As the value of a valid response for another ID
+    Result &r2 = f.read(2);
+    EXPECT_REQUEST(f.peer, 2);
+    f.peer.respond(response(22, bootloader_magic_number));
+    f.peer.pump(50_ms);
+    CHECK(r2.count == 0);
+    f.peer.respond(response(2, f32(2)));
+    CHECK_RESULT(f.peer, r2, TR::Success);
+    CHECK(same_bits(r2.value, 2));
+
+    // Split between the end of a valid response and the following byte
+    uint32_t ending_value = 0;
+
+    for (uint32_t prefix = 0; prefix < 0x1000000; ++prefix) {
+        uint32_t candidate = (prefix << 8) | bootloader_magic_number[0];
+
+        if (crc16(cat({{5, 8}, u32(3), u32(candidate)})) == ((bootloader_magic_number[1] << 8) | bootloader_magic_number[2])) {
+            ending_value = candidate;
+            break;
+        }
+    }
+
+    if (CHECK(ending_value != 0)) {
+        Bytes ending_response = response(3, u32(ending_value));
+        CHECK(Bytes(ending_response.end() - 3, ending_response.end()) == Bytes(bootloader_magic_number.begin(), bootloader_magic_number.end() - 1));
+
+        Result &r3 = f.read(3);
+        EXPECT_REQUEST(f.peer, 3);
+        f.peer.respond(cat({ending_response, {bootloader_magic_number.back()}}));
+        CHECK_RESULT(f.peer, r3, TR::Success);
+        CHECK(same_bits(r3.value, bits_to_f32(ending_value)));
+
+        Result &r4 = f.read(4);
+        EXPECT_REQUEST(f.peer, 4);
+        f.peer.respond(response(4, f32(4)));
+        CHECK_RESULT(f.peer, r4, TR::Success);
+    }
+
+    // Within an incomplete response, the bootloader repeating the magic number
+    // completes the response, which then has a checksum mismatch
+    Result &r5 = f.read(5);
+    EXPECT_REQUEST(f.peer, 5);
+    Bytes partial = response(5, f32(5));
     partial.resize(5);
     f.peer.respond(cat({partial, bootloader_magic_number}));
-    CHECK_RESULT(f.peer, interrupted, TR::BootloaderActive);
+    f.peer.pump(50_ms);
+    CHECK(r5.count == 0);
+    f.peer.respond(bootloader_magic_number);
+    CHECK_RESULT(f.peer, r5, TR::BootloaderActive);
+    CHECK(isnan(r5.value));
+
+    Result &rejected = f.read(6);
+    CHECK(rejected.count == 1 && rejected.result == TR::BootloaderActive);
+    f.peer.pump(quiet_duration + 20_ms);
+
+    // Within an incomplete response, that is interrupted by a start byte
+    Result &r7 = f.read(7);
+    EXPECT_REQUEST(f.peer, 7);
+    partial = response(7, f32(7));
+    partial.resize(5);
+    f.peer.respond(cat({partial, bootloader_magic_number, response(7, f32(7))}));
+    CHECK_RESULT(f.peer, r7, TR::BootloaderActive);
+    f.peer.pump(quiet_duration + 20_ms);
+
+    // Directly after a start byte, the magic number is not a valid command
+    Result &r8 = f.read(8);
+    EXPECT_REQUEST(f.peer, 8);
+    f.peer.respond(cat({{'+'}, bootloader_magic_number}));
+    CHECK_RESULT(f.peer, r8, TR::BootloaderActive);
+    f.peer.pump(quiet_duration + 20_ms);
+
+    // Requests resume after the quiet duration
+    Result &r9 = f.read(9);
+    EXPECT_REQUEST(f.peer, 9);
+    f.peer.respond(response(9, f32(9)));
+    CHECK_RESULT(f.peer, r9, TR::Success);
+    CHECK(same_bits(r9.value, 9));
+
+    CHECK(f.client.get_connection_status() == CS::Connected);
+    CHECK(f.disconnect_reasons.empty());
+}
+
+// The bootloader can interrupt a long response. Then the repeated magic number
+// doesn't complete the frame before the pending transaction times out. This
+// must not let the next request be sent while the bootloader is active
+static void test_bootloader_within_incomplete_response()
+{
+    Fixture f;
+
+    if (!CHECK(f.connect())) {
+        return;
+    }
+
+    const micros_t quiet_duration = TF_RCT_POWER_CLIENT_BOOTLOADER_QUIET_DURATION;
+
+    Result &pending = f.read(1, 100_ms);
+    EXPECT_REQUEST(f.peer, 1);
+    Result &scheduled = f.read(2);
+
+    // Start byte, command, 2 length bytes and ID of a long response that
+    // announces 304 bytes. None of these bytes is escaped
+    Bytes partial = frame(6, cat({u32(1), Bytes(300, 'y')}));
+    partial.resize(1 + 3 + 4);
+    CHECK(partial == cat({{'+', 0x06, 0x01, 0x30}, u32(1)}));
+
+    f.peer.respond(cat({partial, bootloader_magic_number}));
+    CHECK_RESULT(f.peer, pending, TR::BootloaderActive);
+    CHECK_RESULT(f.peer, scheduled, TR::BootloaderActive);
+    CHECK(isnan(pending.value) && isnan(scheduled.value));
+    CHECK(f.peer.no_request());
+
+    // The bootloader repeats the magic number, which extends the quiet duration
+    Result &rejected = f.read(3);
+    CHECK(rejected.count == 1 && rejected.result == TR::BootloaderActive);
+    f.peer.respond(bootloader_magic_number);
+    f.peer.pump(quiet_duration * micros_t{3} / micros_t{4});
+    Result &still_rejected = f.read(4);
+    CHECK(still_rejected.count == 1 && still_rejected.result == TR::BootloaderActive);
+    CHECK(f.peer.rx.empty());
+
+    // Requests resume after the quiet duration, the interrupted frame doesn't
+    // affect the next response
+    f.peer.pump(quiet_duration / micros_t{2});
+    Result &resumed = f.read(5);
+    EXPECT_REQUEST(f.peer, 5);
+    f.peer.respond(response(5, f32(5)));
+    CHECK_RESULT(f.peer, resumed, TR::Success);
+    CHECK(same_bits(resumed.value, 5));
 
     CHECK(f.client.get_connection_status() == CS::Connected);
     CHECK(f.disconnect_reasons.empty());
@@ -1108,6 +1252,8 @@ int main()
     RUN(test_length_mismatch);
     RUN(test_length_limits);
     RUN(test_bootloader);
+    RUN(test_bootloader_within_response);
+    RUN(test_bootloader_within_incomplete_response);
     RUN(test_bootloader_reconnect);
     RUN(test_timeout);
     RUN(test_arguments_and_queue_limit);
