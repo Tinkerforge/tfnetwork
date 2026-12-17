@@ -21,7 +21,7 @@
 // server runs in-process on the loopback interface and is fed raw frames over
 // plain sockets. Exits with 0 if all checks passed, 1 otherwise.
 //
-// Usage: ./test_server_protocol [port]   (uses port and port + 1, default 15020)
+// Usage: ./test_server_protocol [port]   (default: OS-assigned loopback ports)
 
 #include <errno.h>
 #include <signal.h>
@@ -116,18 +116,99 @@ struct Request
     Bytes data; // copy of the values passed to a write request
 };
 
+// Returns a loopback port that is currently free, or 0 on error
+static uint16_t find_free_port()
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr;
+    socklen_t addr_len = sizeof(addr);
+    uint16_t free_port = 0;
+
+    memset(&addr, 0, sizeof(addr));
+
+    addr.sin_family      = AF_INET;
+    addr.sin_port        = 0;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    if (fd >= 0
+     && bind(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) == 0
+     && getsockname(fd, reinterpret_cast<struct sockaddr *>(&addr), &addr_len) == 0) {
+        free_port = ntohs(addr.sin_port);
+    }
+
+    if (fd >= 0) {
+        close(fd);
+    }
+
+    return free_port;
+}
+
 class TestServer
 {
 public:
     TestServer(TFModbusTCPByteOrder byte_order) : server(byte_order) {}
     ~TestServer() { server.stop(); }
 
-    bool start(uint16_t port)
+    // Port 0 picks a free port. The server cannot bind port 0 itself, so the
+    // free port is looked up first and the lookup is retried if another
+    // process took the port in between
+    bool start(uint16_t requested_port = 0)
+    {
+        if (requested_port != 0) {
+            return start_on(requested_port);
+        }
+
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            uint16_t free_port = find_free_port();
+
+            if (free_port != 0 && start_on(free_port)) {
+                return true;
+            }
+
+            if (free_port != 0 && errno != EADDRINUSE) {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    uint16_t get_port() const
+    {
+        return port;
+    }
+
+    void tick()
+    {
+        server.tick();
+    }
+
+    void pump(micros_t duration)
+    {
+        micros_t deadline = calculate_deadline(duration);
+
+        while (!deadline_elapsed(deadline)) {
+            server.tick();
+            usleep(100);
+        }
+    }
+
+    size_t count_disconnect_reasons(TFModbusTCPServerDisconnectReason reason) const
+    {
+        return std::count(disconnect_reasons.begin(), disconnect_reasons.end(), reason);
+    }
+
+    std::vector<Request> requests;
+    std::vector<TFModbusTCPServerDisconnectReason> disconnect_reasons;
+    EC exception_code = EC::Success;
+
+private:
+    bool start_on(uint16_t start_port)
     {
         ip_addr_t bind_address;
         ip_addr_set_ip4_u32_val(bind_address, htonl(INADDR_LOOPBACK));
 
-        return server.start(&bind_address, port,
+        if (!server.start(&bind_address, start_port,
         [](uint64_t, const ip_addr_t *, uint16_t) {},
         [this](uint64_t, const ip_addr_t *, uint16_t, TFModbusTCPServerDisconnectReason reason, int) {
             disconnect_reasons.push_back(reason);
@@ -164,35 +245,17 @@ public:
             requests.push_back(request);
 
             return exception_code;
-        });
-    }
-
-    void tick()
-    {
-        server.tick();
-    }
-
-    void pump(micros_t duration)
-    {
-        micros_t deadline = calculate_deadline(duration);
-
-        while (!deadline_elapsed(deadline)) {
-            server.tick();
-            usleep(100);
+        })) {
+            return false;
         }
+
+        port = start_port;
+
+        return true;
     }
 
-    size_t count_disconnect_reasons(TFModbusTCPServerDisconnectReason reason) const
-    {
-        return std::count(disconnect_reasons.begin(), disconnect_reasons.end(), reason);
-    }
-
-    std::vector<Request> requests;
-    std::vector<TFModbusTCPServerDisconnectReason> disconnect_reasons;
-    EC exception_code = EC::Success;
-
-private:
     TFModbusTCPServer server;
+    uint16_t port = 0;
 };
 
 class TestConnection
@@ -800,15 +863,15 @@ static void test_peer_disconnect(TestServer &server, uint16_t port)
     CHECK(server.disconnect_reasons.size() == 2);
 }
 
-static void test_network_byte_order(TestServer &, uint16_t port)
+static void test_network_byte_order(TestServer &, uint16_t)
 {
     TestServer server(TFModbusTCPByteOrder::Network);
 
-    if (!CHECK(server.start(static_cast<uint16_t>(port + 1)))) {
+    if (!CHECK(server.start())) {
         return;
     }
 
-    TestConnection c(server, static_cast<uint16_t>(port + 1));
+    TestConnection c(server, server.get_port());
 
     // Register values are passed through unmodified in both directions
     uint16_t read_values[2] = {0x0102, 0x0103};
@@ -858,20 +921,21 @@ int main(int argc, char **argv)
 {
     signal(SIGPIPE, SIG_IGN);
 
-    unsigned long port_arg = argc > 1 ? strtoul(argv[1], nullptr, 10) : 15020;
+    unsigned long port_arg = argc > 1 ? strtoul(argv[1], nullptr, 10) : 0;
 
-    if (port_arg == 0 || port_arg >= UINT16_MAX) {
+    if (argc > 1 && (port_arg == 0 || port_arg >= UINT16_MAX)) {
         printf("invalid port: %s\n", argv[1]);
         return 1;
     }
 
-    uint16_t port = static_cast<uint16_t>(port_arg);
     TestServer server(TFModbusTCPByteOrder::Host);
 
-    if (!server.start(port)) {
-        printf("could not start server on port %u: %s\n", port, strerror(errno));
+    if (!server.start(static_cast<uint16_t>(port_arg))) {
+        printf("could not start server on port %lu: %s\n", port_arg, strerror(errno));
         return 1;
     }
+
+    uint16_t port = server.get_port();
 
     RUN(test_read_registers);
     RUN(test_read_coils);

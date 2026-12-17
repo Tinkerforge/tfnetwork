@@ -22,7 +22,7 @@
 // interface and answers with raw frames over plain sockets. Exits with 0 if
 // all checks passed, 1 otherwise.
 //
-// Usage: ./test_client_protocol [port]   (uses port and port + 1, default 15040)
+// Usage: ./test_client_protocol [port]   (default: OS-assigned loopback ports)
 
 #include <errno.h>
 #include <fcntl.h>
@@ -115,8 +115,42 @@ static Bytes raw_bytes(const void *buffer, size_t length)
     return Bytes(bytes, bytes + length);
 }
 
-static uint16_t port = 15040;
+static uint16_t port = 0;
 static int listen_fd = -1;
+
+// Binds to the loopback interface. Port 0 lets the OS pick a free port, the
+// actual port is stored in bound_port
+static int bind_loopback(uint16_t requested_port, uint16_t *bound_port)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr;
+    socklen_t addr_len = sizeof(addr);
+    int reuse_addr = 1;
+
+    memset(&addr, 0, sizeof(addr));
+
+    addr.sin_family      = AF_INET;
+    addr.sin_port        = htons(requested_port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    if (fd < 0
+     || setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse_addr, sizeof(reuse_addr)) < 0
+     || bind(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0
+     || getsockname(fd, reinterpret_cast<struct sockaddr *>(&addr), &addr_len) < 0) {
+        int saved_errno = errno;
+
+        if (fd >= 0) {
+            close(fd);
+        }
+
+        errno = saved_errno;
+        return -1;
+    }
+
+    *bound_port = ntohs(addr.sin_port);
+
+    return fd;
+}
 
 #define RESOLVE_ERROR 4242
 
@@ -491,16 +525,11 @@ static void test_connect()
 
     // Connection refused, the port is bound but not listening
     {
-        int refusing_fd = socket(AF_INET, SOCK_STREAM, 0);
-        struct sockaddr_in addr;
-        memset(&addr, 0, sizeof(addr));
+        uint16_t refusing_port = 0;
+        int refusing_fd = bind_loopback(0, &refusing_port);
 
-        addr.sin_family      = AF_INET;
-        addr.sin_port        = htons(port + 1);
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-
-        if (refusing_fd < 0 || bind(refusing_fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0) {
-            TFNetwork::abortf<128>("could not bind port %u: %s", port + 1, strerror(errno));
+        if (refusing_fd < 0) {
+            TFNetwork::abortf<128>("could not bind refusing port: %s", strerror(errno));
         }
 
         TFModbusTCPClient client(TFModbusTCPByteOrder::Host);
@@ -508,7 +537,7 @@ static void test_connect()
 
         results.clear();
         error_numbers.clear();
-        client.connect("127.0.0.1", static_cast<uint16_t>(port + 1), on_connect, on_disconnect);
+        client.connect("127.0.0.1", refusing_port, on_connect, on_disconnect);
 
         while (results.empty() && !deadline_elapsed(deadline)) {
             client.tick();
@@ -1507,20 +1536,9 @@ int main(int argc, char **argv)
         port = static_cast<uint16_t>(port_arg);
     }
 
-    listen_fd = socket(AF_INET, SOCK_STREAM, 0);
-
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-
-    addr.sin_family      = AF_INET;
-    addr.sin_port        = htons(port);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-
-    int reuse_addr = 1;
+    listen_fd = bind_loopback(port, &port);
 
     if (listen_fd < 0
-     || setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse_addr, sizeof(reuse_addr)) < 0
-     || bind(listen_fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0
      || listen(listen_fd, 5) < 0
      || fcntl(listen_fd, F_SETFL, fcntl(listen_fd, F_GETFL, 0) | O_NONBLOCK) < 0) {
         printf("could not listen on port %u: %s\n", port, strerror(errno));
