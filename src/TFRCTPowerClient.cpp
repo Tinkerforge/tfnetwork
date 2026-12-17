@@ -26,9 +26,10 @@
 
 #include "TFNetwork.h"
 
-#define RCT_POWER_COMMAND_READ          0x01
-#define RCT_POWER_COMMAND_RESPONSE      0x05
-#define RCT_POWER_COMMAND_LONG_RESPONSE 0x06
+#define RCT_POWER_COMMAND_READ            0x01
+#define RCT_POWER_COMMAND_RESPONSE        0x05
+#define RCT_POWER_COMMAND_LONG_RESPONSE   0x06
+#define RCT_POWER_BOOTLOADER_MAGIC_NUMBER 0x50F705AB
 
 static const char *class_name = "TFRCTPowerClient";
 
@@ -104,6 +105,9 @@ const char *get_tf_rct_power_client_transaction_result_name(TFRCTPowerClientTran
 
     case TFRCTPowerClientTransactionResult::LengthMismatch:
         return "LengthMismatch";
+
+    case TFRCTPowerClientTransactionResult::BootloaderActive:
+        return "BootloaderActive";
     }
 
     return "<Unknown>";
@@ -123,6 +127,11 @@ void TFRCTPowerClient::read_float(uint32_t id, micros_t timeout, TFRCTPowerClien
 
     if (socket_fd < 0) {
         callback(TFRCTPowerClientTransactionResult::NotConnected, NAN);
+        return;
+    }
+
+    if (bootloader_quiet_deadline != 0_s && !deadline_elapsed(bootloader_quiet_deadline)) {
+        callback(TFRCTPowerClientTransactionResult::BootloaderActive, NAN);
         return;
     }
 
@@ -153,7 +162,7 @@ void TFRCTPowerClient::close_hook()
 {
     escape_pending = false;
     bootloader_magic_number = 0;
-    bootloader_last_detected = 0_s;
+    bootloader_quiet_deadline = 0_s;
 
     reset_pending_response();
     finish_all_transactions(TFRCTPowerClientTransactionResult::Aborted);
@@ -229,8 +238,17 @@ bool TFRCTPowerClient::recv_hook()
 
         bootloader_magic_number = (bootloader_magic_number << 8) | received_byte;
 
-        if (bootloader_magic_number == 0x50F705AB) {
-            bootloader_last_detected = now_us();
+        // the bootloader doesn't speak the normal protocol, all requests have to be stopped
+        if (bootloader_magic_number == RCT_POWER_BOOTLOADER_MAGIC_NUMBER) {
+            tf_network_debugfln("() received bootloader magic number, stopping all requests");
+
+            bootloader_magic_number   = 0;
+            bootloader_quiet_deadline = calculate_deadline(TF_RCT_POWER_CLIENT_BOOTLOADER_QUIET_DURATION);
+            escape_pending            = false;
+
+            reset_pending_response();
+            finish_all_transactions(TFRCTPowerClientTransactionResult::BootloaderActive);
+            return true;
         }
 
         tf_network_debugfln("() received_byte %u 0x%02x %s| escape_pending %d",

@@ -28,6 +28,12 @@
 #define TF_RCT_POWER_CLIENT_MAX_SCHEDULED_TRANSACTION_COUNT 8
 #endif
 
+// requests stay blocked until the bootloader magic number was not received for this long.
+// the bootloader repeats the magic number every 500 ms
+#ifndef TF_RCT_POWER_CLIENT_BOOTLOADER_QUIET_DURATION
+#define TF_RCT_POWER_CLIENT_BOOTLOADER_QUIET_DURATION 5_s
+#endif
+
 enum class TFRCTPowerClientTransactionResult
 {
     Success,
@@ -41,6 +47,7 @@ enum class TFRCTPowerClientTransactionResult
     Timeout,
     ChecksumMismatch,
     LengthMismatch,
+    BootloaderActive,
 };
 
 const char *get_tf_rct_power_client_transaction_result_name(TFRCTPowerClientTransactionResult result);
@@ -86,7 +93,7 @@ private:
     uint16_t pending_response_actual_checksum               = 0xFFFF;
     uint16_t pending_response_expected_checksum             = 0;
     uint32_t bootloader_magic_number                        = 0;
-    micros_t bootloader_last_detected                       = 0_s;
+    micros_t bootloader_quiet_deadline                      = 0_s;
 };
 
 class TFRCTPowerSharedClient final : public TFGenericTCPSharedClient
