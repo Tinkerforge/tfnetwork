@@ -19,12 +19,28 @@
 
 #include <inttypes.h>
 #include <signal.h>
+#include <string.h>
 #include <array>
 
 #include "../src/TFNetwork.h"
 #include "../src/TFModbusTCPServer.h"
 
 static volatile bool running = true;
+
+// data_values is not necessarily 2-byte aligned
+static uint16_t get_register(const void *data_values, size_t index)
+{
+    uint16_t value;
+
+    memcpy(&value, static_cast<const uint8_t *>(data_values) + index * 2, sizeof(value));
+
+    return value;
+}
+
+static void set_register(void *data_values, size_t index, uint16_t value)
+{
+    memcpy(static_cast<uint8_t *>(data_values) + index * 2, &value, sizeof(value));
+}
 
 void sigint_handler(int dummy)
 {
@@ -115,18 +131,18 @@ int main()
                               connection_id, unit_id, start_address, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
-                static_cast<uint16_t *>(data_values)[i] = holding_register_values[start_address + i];
+                set_register(data_values, i, holding_register_values[start_address + i]);
 
-                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, static_cast<uint16_t *>(data_values)[i]);
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, get_register(data_values, i));
             }
 
             if (start_address == 5 && data_count == 1) {
-                static_cast<uint16_t *>(data_values)[0] = 1;
+                set_register(data_values, 0, 1);
             }
 
             /*if (start_address == 1034 && data_count == 2) {
-                static_cast<uint16_t *>(data_values)[0] = 0;
-                static_cast<uint16_t *>(data_values)[1] = 0;
+                set_register(data_values, 0, 0);
+                set_register(data_values, 1, 0);
             }*/
 
             return TFModbusTCPExceptionCode::Success;
@@ -136,9 +152,9 @@ int main()
                               connection_id, unit_id, start_address, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
-                static_cast<uint16_t *>(data_values)[i] = start_address + i;
+                set_register(data_values, i, start_address + i);
 
-                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, static_cast<uint16_t *>(data_values)[i]);
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, get_register(data_values, i));
             }
 
             return TFModbusTCPExceptionCode::Success;
@@ -160,16 +176,16 @@ int main()
                               connection_id, unit_id, start_address, start_address, data_count);
 
             for (uint16_t i = 0; i < data_count; ++i) {
-                holding_register_values[start_address + i] = static_cast<uint16_t *>(data_values)[i];
+                holding_register_values[start_address + i] = get_register(data_values, i);
 
-                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, static_cast<uint16_t *>(data_values)[i]);
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, get_register(data_values, i));
             }
 
             return TFModbusTCPExceptionCode::Success;
         }
         else if (function_code == TFModbusTCPFunctionCode::MaskWriteRegister) {
-            uint16_t and_mask  = static_cast<uint16_t *>(data_values)[0];
-            uint16_t or_mask   = static_cast<uint16_t *>(data_values)[1];
+            uint16_t and_mask  = get_register(data_values, 0);
+            uint16_t or_mask   = get_register(data_values, 1);
             uint16_t old_value = holding_register_values[start_address];
             uint16_t new_value = (old_value & and_mask) | (or_mask & ~and_mask);
 

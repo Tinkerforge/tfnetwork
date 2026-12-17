@@ -19,11 +19,27 @@
 
 #include <inttypes.h>
 #include <signal.h>
+#include <string.h>
 
 #include "../src/TFNetwork.h"
 #include "../src/TFModbusTCPServer.h"
 
 static volatile bool running = true;
+
+// data_values is not necessarily 2-byte aligned
+static uint16_t get_register(const void *data_values, size_t index)
+{
+    uint16_t value;
+
+    memcpy(&value, static_cast<const uint8_t *>(data_values) + index * 2, sizeof(value));
+
+    return value;
+}
+
+static void set_register(void *data_values, size_t index, uint16_t value)
+{
+    memcpy(static_cast<uint8_t *>(data_values) + index * 2, &value, sizeof(value));
+}
 
 void sigint_handler(int dummy)
 {
@@ -300,9 +316,9 @@ int main()
             }
 
             for (uint16_t i = 0; i < data_count; ++i) {
-                static_cast<uint16_t *>(data_values)[i] = register_values[address_offset + i];
+                set_register(data_values, i, register_values[address_offset + i]);
 
-                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, static_cast<uint16_t *>(data_values)[i]);
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, get_register(data_values, i));
             }
         }
         else if (function_code == TFModbusTCPFunctionCode::WriteMultipleRegisters) {
@@ -324,9 +340,9 @@ int main()
             }
 
             for (uint16_t i = 0; i < data_count; ++i) {
-                register_values[address_offset + i] = static_cast<uint16_t *>(data_values)[i];
+                register_values[address_offset + i] = get_register(data_values, i);
 
-                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, static_cast<uint16_t *>(data_values)[i]);
+                TFNetwork::logfln("  %u|0x%X [%u]: %u", start_address + i, start_address + i, i, get_register(data_values, i));
             }
         }
         else {
