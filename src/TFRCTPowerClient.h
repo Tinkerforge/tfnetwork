@@ -75,7 +75,7 @@ private:
     micros_t pending_transaction_deadline                   = 0_s;
     TFRCTPowerClientTransaction *scheduled_transaction_head = nullptr;
     bool wait_for_start                                     = true;
-    uint8_t last_received_byte                              = 0;
+    bool escape_pending                                     = false;
     uint8_t pending_response[12];
     size_t pending_response_used                            = 0;
     uint32_t bootloader_magic_number                        = 0;

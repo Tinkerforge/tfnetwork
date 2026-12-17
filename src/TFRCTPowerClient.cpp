@@ -128,7 +128,7 @@ void TFRCTPowerClient::read(uint32_t id, micros_t timeout, TFRCTPowerClientTrans
 
 void TFRCTPowerClient::close_hook()
 {
-    last_received_byte = 0;
+    escape_pending = false;
     bootloader_magic_number = 0;
     bootloader_last_detected = 0_s;
 
@@ -210,35 +210,35 @@ bool TFRCTPowerClient::recv_hook()
             bootloader_last_detected = now_us();
         }
 
-        tf_network_debugfln("() received_byte %u 0x%02x %s| last_received_byte %u 0x%02x %s",
+        tf_network_debugfln("() received_byte %u 0x%02x %s| escape_pending %d",
                             received_byte, received_byte, received_byte == '+' ? "+ " : (received_byte == '-' ? "- " : ""),
-                            last_received_byte, last_received_byte, last_received_byte == '+' ? "+ " : (last_received_byte == '-' ? "- " : ""));
+                            escape_pending ? 1 : 0);
 
-        if (wait_for_start) {
-            if (received_byte == '+' && last_received_byte != '-') {
-                tf_network_debugfln("() received expected start byte");
-                wait_for_start = false;
+        // a '+' or '-' within a frame is escaped by a preceding '-'. the escape state has to be tracked
+        // explicitly, because an escaped '-' must not escape the following byte
+        if (escape_pending) {
+            escape_pending = false;
+
+            if (!wait_for_start) {
+                pending_response[pending_response_used++] = received_byte;
             }
         }
+        else if (received_byte == '-') {
+            escape_pending = true;
+        }
         else if (received_byte == '+') {
-            if (last_received_byte == '-') {
-                pending_response[pending_response_used++] = received_byte;
+            if (wait_for_start) {
+                tf_network_debugfln("() received expected start byte");
+                wait_for_start = false;
             }
             else {
                 tf_network_debugfln("() received unexpected start byte, starting new response");
                 pending_response_used = 0;
             }
         }
-        else if (received_byte == '-') {
-            if (last_received_byte == '-') {
-                pending_response[pending_response_used++] = received_byte;
-            }
-        }
-        else {
+        else if (!wait_for_start) {
             pending_response[pending_response_used++] = received_byte;
         }
-
-        last_received_byte = received_byte;
 
         if (pending_response_used == 1 && pending_response[0] != 5) {
             tf_network_debugfln("() received response with unexpected command %u, ignoring response", pending_response[0]);
