@@ -89,4 +89,4 @@ namespace TFNetwork
     };
 
     void ip_addr_ntoa(char *buffer, size_t buffer_length, ip_addr_t *address);
-};
+}
