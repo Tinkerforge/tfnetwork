@@ -17,9 +17,15 @@
  * Boston, MA 02111-1307, USA.
  */
 
-#include <cassert>
-
 #include "../src/TFModbusTCPClientPool.h"
+
+// Unlike CHECK() this is not disabled by NDEBUG
+#define CHECK(condition) \
+    do { \
+        if (!(condition)) { \
+            TFNetwork::abortf<256>("FAIL line %d: %s", __LINE__, #condition); \
+        } \
+    } while (0)
 
 void TFNetwork::resolve(const char *, TFNetworkResolveResultCallback &&)
 {
@@ -37,12 +43,12 @@ static void test_abort(bool shared, bool force)
     // Reacquire both before and after tick() deletes the released slot.
     for (size_t cycle = 0; cycle < 3; ++cycle) {
         for (size_t i = 0; i < client_count; ++i) {
-            assert(clients[i] == nullptr);
+            CHECK(clients[i] == nullptr);
 
             pool.acquire("localhost", 502, &clients[i],
             [&, i](TFGenericTCPClientConnectResult result, int, TFGenericTCPSharedClient *client, TFGenericTCPClientPoolShareLevel) {
-                assert(result == TFGenericTCPClientConnectResult::AbortRequested);
-                assert(client == nullptr);
+                CHECK(result == TFGenericTCPClientConnectResult::AbortRequested);
+                CHECK(client == nullptr);
                 clients[i] = client;
                 ++callback_count;
             },
@@ -50,23 +56,23 @@ static void test_abort(bool shared, bool force)
                 TFNetwork::abort("Pending connection must not report a disconnect");
             });
 
-            assert(clients[i] != nullptr);
-            assert(clients[i]->get_connection_status() == TFGenericTCPClientConnectionStatus::InProgress);
+            CHECK(clients[i] != nullptr);
+            CHECK(clients[i]->get_connection_status() == TFGenericTCPClientConnectionStatus::InProgress);
         }
 
         TFGenericTCPClientDisconnectResult result = pool.release(clients[0], force);
-        assert(result == TFGenericTCPClientDisconnectResult::Disconnected);
-        assert(clients[0] == nullptr);
+        CHECK(result == TFGenericTCPClientDisconnectResult::Disconnected);
+        CHECK(clients[0] == nullptr);
 
         if (shared && !force) {
-            assert(clients[1] != nullptr);
-            assert(clients[1]->get_connection_status() == TFGenericTCPClientConnectionStatus::InProgress);
+            CHECK(clients[1] != nullptr);
+            CHECK(clients[1]->get_connection_status() == TFGenericTCPClientConnectionStatus::InProgress);
             result = pool.release(clients[1]);
-            assert(result == TFGenericTCPClientDisconnectResult::Disconnected);
+            CHECK(result == TFGenericTCPClientDisconnectResult::Disconnected);
         }
 
-        assert(clients[1] == nullptr);
-        assert(callback_count == (cycle + 1) * client_count);
+        CHECK(clients[1] == nullptr);
+        CHECK(callback_count == (cycle + 1) * client_count);
 
         if (cycle > 0) {
             pool.tick();
